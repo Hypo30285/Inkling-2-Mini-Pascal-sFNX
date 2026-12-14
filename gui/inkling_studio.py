@@ -27,6 +27,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -35,6 +36,7 @@ import urllib.error
 import urllib.request
 import webbrowser
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
@@ -557,6 +559,7 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
 
             self.theme_btn = ttk.Button(top, text="☀️ Light", command=self._toggle_theme)
             self.theme_btn.pack(side="right", padx=2)
+            ttk.Button(top, text="📋 Dossier", command=self._open_dossier).pack(side="right", padx=2)
             self.pin_btn = ttk.Button(top, text="📌 Pinned" if self.pinned else "📌 Pin", command=self._toggle_pin)
             self.pin_btn.pack(side="right", padx=2)
             ttk.Button(top, text="🪟 Pop Out", command=self._open_popout).pack(side="right", padx=2)
@@ -875,6 +878,7 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
             dbtns = ttk.Frame(dbox); dbtns.pack(fill="x", pady=(4, 0))
             ttk.Button(dbtns, text="🔄 Re-run Driver Check", command=self._refresh_driver_check).pack(side="left", padx=2)
             ttk.Button(dbtns, text="🌐 Open Browser Studio", command=self._open_browser).pack(side="left", padx=4)
+            ttk.Button(dbtns, text="📋 Open HTML Dossier", command=self._open_dossier).pack(side="left", padx=4)
 
             gtxt = scrolledtext.ScrolledText(tab, wrap="word")
             gtxt.pack(fill="both", expand=True)
@@ -1279,7 +1283,33 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
             self._build_bus_pane(f, is_popout=True)
 
         def _open_browser(self) -> None:
-            webbrowser.open(f"http://{self.adv.host}:{self.adv.port}/")
+            webbrowser.open_new(f"http://{self.adv.host}:{self.adv.port}/")
+
+        def _open_dossier(self) -> None:
+            target = ""
+            if getattr(self, "server_online", False):
+                target = f"http://{self.adv.host}:{self.adv.port}/dossier"
+            else:
+                here = Path(__file__).resolve().parent.parent
+                local_html = here / "docs" / "INKLING2_PASCAL_ENGINEERING_DOSSIER.html"
+                if local_html.is_file():
+                    target = local_html.as_uri()
+                else:
+                    target = "https://hypo30285.github.io/Inkling-2-Mini-Pascal-sFNX/INKLING2_PASCAL_ENGINEERING_DOSSIER.html"
+            if os.name != "nt":
+                for br in ("firefox", "google-chrome", "chromium", "chromium-browser", "brave-browser"):
+                    if shutil.which(br):
+                        try:
+                            subprocess.Popen(
+                                [br, "--new-window", target],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                start_new_session=True,
+                            )
+                            return
+                        except OSError:
+                            pass
+            webbrowser.open_new(target)
 
         def _refresh_driver_check(self) -> None:
             def worker() -> None:
@@ -1320,7 +1350,8 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
                     lt = health.get("last_timings") or {}
                     ds = f"DSpark {lt.get('dspark_acc',0)*100:.0f}%" if lt.get("dspark_acc") else ("DSpark Ready" if health.get("dspark_enabled") else "DSpark Off")
                     self.spd_lbl.configure(text=f"⚡ {lt.get('predicted_per_second',0):.1f} t/s · PP {lt.get('prompt_per_second',0):.0f} | {ds}")
-                    if health.get("ready"):
+                    self.server_online = bool(health.get("ready"))
+                    if self.server_online:
                         self.detected_model = health.get("model", self.detected_model)
                         self.status_var.set(f"🟢 Online http://{self.adv.host}:{self.adv.port} · {self.detected_model} · {health.get('max_context',0)//1024}K")
                     else:

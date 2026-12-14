@@ -2731,13 +2731,71 @@ static void on_theme_clicked(GtkWidget*, gpointer) {
                          g_app.dark_theme ? "☀️ Light" : "🌙 Dark");
 }
 
-static void on_open_browser(GtkWidget*, gpointer) {
-    std::string url = "http://" + g_app.cfg.host + ":" + std::to_string(g_app.cfg.port) + "/";
+static void open_url_in_new_browser_window(const std::string& url) {
     pid_t pid = fork();
     if (pid == 0) {
+        setsid();
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        const char* browsers[] = {"firefox", "google-chrome", "chromium", "chromium-browser", "brave-browser"};
+        for (const char* br : browsers) {
+            execlp(br, br, "--new-window", url.c_str(), nullptr);
+        }
         execlp("xdg-open", "xdg-open", url.c_str(), nullptr);
         _exit(0);
     }
+}
+
+static std::string resolve_local_dossier_uri() {
+    std::vector<std::string> cands = {
+        "./docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.html",
+        "../docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.html",
+    };
+    char exe_buf[PATH_MAX];
+    ssize_t elen = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+    if (elen > 0) {
+        exe_buf[elen] = '\0';
+        std::string dir(exe_buf);
+        size_t sl = dir.rfind('/');
+        if (sl != std::string::npos) {
+            std::string parent = dir.substr(0, sl);
+            cands.push_back(parent + "/docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.html");
+            size_t sl2 = parent.rfind('/');
+            if (sl2 != std::string::npos) {
+                cands.push_back(parent.substr(0, sl2) + "/docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.html");
+            }
+        }
+    }
+    for (const auto& c : cands) {
+        if (access(c.c_str(), R_OK) == 0) {
+            char resolved[PATH_MAX];
+            if (realpath(c.c_str(), resolved)) {
+                return std::string("file://") + resolved;
+            }
+        }
+    }
+    return "https://hypo30285.github.io/Inkling-2-Mini-Pascal-sFNX/INKLING2_PASCAL_ENGINEERING_DOSSIER.html";
+}
+
+static void on_open_browser(GtkWidget*, gpointer) {
+    std::string url = "http://" + g_app.cfg.host + ":" + std::to_string(g_app.cfg.port) + "/";
+    open_url_in_new_browser_window(url);
+}
+
+static void on_open_dossier(GtkWidget*, gpointer) {
+    std::string target;
+    {
+        std::lock_guard<std::mutex> lk(g_app.mu);
+        if (!g_app.detected_model.empty()) {
+            target = "http://" + g_app.cfg.host + ":" + std::to_string(g_app.cfg.port) + "/dossier";
+        }
+    }
+    if (target.empty()) target = resolve_local_dossier_uri();
+    open_url_in_new_browser_window(target);
 }
 
 static void refresh_driver_check_ui(GtkWidget* = nullptr, gpointer = nullptr) {
@@ -3314,10 +3372,13 @@ int main(int argc, char** argv) {
     g_signal_connect_data(g_app.pin_btn, "clicked", reinterpret_cast<void*>(on_pin_clicked), nullptr, nullptr, 0);
     g_app.theme_btn = gtk_button_new_with_label(g_app.dark_theme ? "☀️ Light" : "🌙 Dark");
     g_signal_connect_data(g_app.theme_btn, "clicked", reinterpret_cast<void*>(on_theme_clicked), nullptr, nullptr, 0);
+    GtkWidget* dossier_btn = gtk_button_new_with_label("📋 Dossier");
+    g_signal_connect_data(dossier_btn, "clicked", reinterpret_cast<void*>(on_open_dossier), nullptr, nullptr, 0);
 
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(top), g_app.effort_combo, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(top), g_app.show_think_check, 0, 0, 0);
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(top), g_app.theme_btn, 0, 0, 0);
+    gtk_box_pack_end(reinterpret_cast<GtkBox*>(top), dossier_btn, 0, 0, 0);
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(top), g_app.pin_btn, 0, 0, 0);
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(top), g_app.popout_btn, 0, 0, 0);
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(top), g_app.sidecar_btn, 0, 0, 0);
@@ -3501,10 +3562,13 @@ int main(int argc, char** argv) {
     GtkWidget* dbtns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     GtkWidget* recheck_btn = gtk_button_new_with_label("🔄 Re-run Driver Check");
     GtkWidget* browser_btn = gtk_button_new_with_label("🌐 Open Browser Studio");
+    GtkWidget* guide_dossier_btn = gtk_button_new_with_label("📋 Open HTML Dossier");
     g_signal_connect_data(recheck_btn, "clicked", reinterpret_cast<void*>(refresh_driver_check_ui), nullptr, nullptr, 0);
     g_signal_connect_data(browser_btn, "clicked", reinterpret_cast<void*>(on_open_browser), nullptr, nullptr, 0);
+    g_signal_connect_data(guide_dossier_btn, "clicked", reinterpret_cast<void*>(on_open_dossier), nullptr, nullptr, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(dbtns), recheck_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(dbtns), browser_btn, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(dbtns), guide_dossier_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(dbox), g_app.driver_live_lbl, 0, 1, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(dbox), dbtns, 0, 1, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(gtab), dbox, 0, 1, 0);

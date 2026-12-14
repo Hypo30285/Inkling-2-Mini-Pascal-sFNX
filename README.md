@@ -7,7 +7,7 @@
 - **🤗 Audited Pascal `sm_61` GGUF Models (`Q4_1`, `Q4_0`, `P6000-Optimum`, `Pure Q8_0` + `DSpark Q8_0`):** [**`Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF`**](https://huggingface.co/Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF)
 - **🔧 Mandatory Pascal Driver & `nvdriver` GTX P2P Guide:** [`docs/PASCAL_DRIVER_AND_NVDRIVER_GUIDE.md`](docs/PASCAL_DRIVER_AND_NVDRIVER_GUIDE.md)
 - **🧠 Pure-Pascal `sm_61` Architecture & Speed v2 Deep Dive:** [`docs/ARCHITECTURE_AND_OPTIMIZATION.md`](docs/ARCHITECTURE_AND_OPTIMIZATION.md)
-- **📋 Complete Z420 Engineering Dossier & Eval Tracker:** [`docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.md`](docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.md) · [**Interactive HTML Dossier**](docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.html) *(also served live at `http://127.0.0.1:8098/dossier`)*
+- **📋 Complete Z420 Engineering Dossier & Eval Tracker:** [**Interactive HTML Dossier (Live Web Page)**](https://hypo30285.github.io/Inkling-2-Mini-Pascal-sFNX/INKLING2_PASCAL_ENGINEERING_DOSSIER.html) · [`Markdown Dossier`](docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.md) · [`HTML Source`](docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.html) *(also served locally at `http://127.0.0.1:8098/dossier`)*
 - **🏁 Sister Project (`Qwen4-35B-A3B` on Pascal `GP102`):** [`Hypo30285/Qwen4-35B-A3B-Pascal-GP102-sFNX-Race`](https://github.com/Hypo30285/Qwen4-35B-A3B-Pascal-GP102-sFNX-Race)
 
 ---

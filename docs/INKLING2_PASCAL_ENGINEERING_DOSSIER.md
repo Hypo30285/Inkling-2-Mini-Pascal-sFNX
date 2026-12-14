@@ -3,7 +3,7 @@
 **Date:** December 14, 2026 · **Owner:** Tom (`Hypo30285` / `Beer-Gut-Boomer`) · **Workstation:** HP Z420 (`Intel Xeon E5-2697 v2` `12C/24T` Ivy Bridge-EP `AVX1+F16C`, `128 GiB` DDR3-1866 ECC [`EDAC CE = 0`], Dual `NVIDIA Quadro P6000 24 GB` Pascal `GP102 sm_61`, `Samsung SSD 9100 PRO 2TB` + `8 TB WD HDD` SHA-256 Master Mirror)
 **GitHub Repository:** https://github.com/Hypo30285/Inkling-2-Mini-Pascal-sFNX (`pascal-v1.2`)
 **Hugging Face Models (Apache 2.0):** https://huggingface.co/Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF (`Q4_1`, `Q4_0`, `P6000-Optimum`, `Pure Q8_0`, `DSpark Q8_0`)
-**Interactive HTML Version:** [`INKLING2_PASCAL_ENGINEERING_DOSSIER.html`](INKLING2_PASCAL_ENGINEERING_DOSSIER.html) *(interactive charts, Pascal VRAM/download calculator, 20-problem `coding_eval_v1` explorer, Dark/Light high-contrast toggle; also served live at `http://127.0.0.1:8098/dossier`)*
+**Interactive HTML Version (Live Rendered Web Page):** https://hypo30285.github.io/Inkling-2-Mini-Pascal-sFNX/INKLING2_PASCAL_ENGINEERING_DOSSIER.html *(interactive charts, Pascal VRAM/download calculator, 20-problem `coding_eval_v1` explorer, Dark/Light high-contrast toggle; HTML source in [`INKLING2_PASCAL_ENGINEERING_DOSSIER.html`](INKLING2_PASCAL_ENGINEERING_DOSSIER.html); also served locally at `http://127.0.0.1:8098/dossier`)*
 
 ---
 
@@ -86,7 +86,7 @@ Stage 0 `INK_PHASE_TRACE=1` profiling established that `Inkling-2-Mini`'s `48` v
 | `bin/sfnx-inkling` | `INK_NCARD=2` Server | `sm_61` only, `dp4a=7,284`, `0` spills, `0` banned host ISA | `e80f99bd2f9419f2bb9ef5817dc3b77aa3f5b7971458e3f9a3efbb19b83d8f1f` |
 | `bin/sfnx-inkling-1gpu` | `INK_NCARD=1` Server | `sm_61` only, `0` spills, `0` banned host ISA | `c25cf2bf3f76881967120e732789c61436d3b880650f011f42b9918929b7d441` |
 | `bin/ink_run` | `INK_NCARD=2` CLI | `sm_61` only, `dp4a=7,284`, `0` banned host ISA | `3ff5a6c525afe01092f3e7964339fafff3601bd49703f598bf5562425e6b7de8` |
-| `bin/inkling-studio` | Native Linux GTK3 GUI (High-Contrast WCAG AAA) | `0` Electron/Node, `0` banned host ISA | `31b61fe1124131657caf107fcddd18cf09449fac2296a994fde79d6b2185622d` |
+| `bin/inkling-studio` | Native Linux GTK3 GUI (High-Contrast WCAG AAA) | `0` Electron/Node, `0` banned host ISA | `6e38608659fb7384f22e0c2a90585ca9de80e104cc29a1034df34a33f805947f` |
 
 ### Published Hugging Face Pascal `sm_61` GGUFs (`Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF`)
 

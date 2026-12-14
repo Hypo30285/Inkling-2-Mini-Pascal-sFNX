@@ -200,7 +200,7 @@
       </select>
     </label>
     <label><input type="checkbox" id="show-think" checked> 🧠 Show Think</label>
-    <a class="btn" href="/dossier" target="_blank" rel="noopener" style="text-decoration:none">📋 Dossier</a>
+    <button type="button" class="btn" id="dossier-btn" title="Open Interactive Engineering Dossier in a separate browser window">📋 Dossier</button>
     <button type="button" class="btn" id="theme-btn">☀️ Light</button>
     <button type="button" class="btn" id="refresh-btn" title="Refresh Telemetry">↻</button>
   </header>
@@ -785,6 +785,11 @@ document.querySelectorAll('.tab-btn').forEach(btn => btn.addEventListener('click
   $('tab-' + btn.dataset.tab).classList.add('active');
 }));
 
+$('dossier-btn').addEventListener('click', () => {
+  const w = window.open('/dossier', 'inkling_pascal_dossier', 'popup=yes,width=1360,height=920,resizable=yes,scrollbars=yes');
+  if (!w) window.open('/dossier', '_blank', 'noopener,noreferrer');
+  else if (w.focus) w.focus();
+});
 $('theme-btn').addEventListener('click', () => {
   document.body.classList.toggle('light');
   $('theme-btn').textContent = document.body.classList.contains('light') ? '🌙 Dark' : '☀️ Light';

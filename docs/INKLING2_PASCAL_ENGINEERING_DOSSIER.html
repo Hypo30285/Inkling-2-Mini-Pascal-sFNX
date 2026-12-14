@@ -853,7 +853,7 @@ print(resp.choices[0].message.content)</pre>
             <tr><td class="num">bin/sfnx-inkling</td><td><code>INK_NCARD=2</code> Engine</td><td><code>sm_61</code>, <code>dp4a=7,284</code>, <code>0</code> spills, <code>0</code> AVX2/FMA/BMI2</td><td><code>e80f99bd2f9419f2bb9ef5817dc3b77aa3f5b7971458e3f9a3efbb19b83d8f1f</code></td></tr>
             <tr><td class="num">bin/sfnx-inkling-1gpu</td><td><code>INK_NCARD=1</code> Engine</td><td><code>sm_61</code>, <code>0</code> spills, <code>0</code> AVX2/FMA/BMI2</td><td><code>c25cf2bf3f76881967120e732789c61436d3b880650f011f42b9918929b7d441</code></td></tr>
             <tr><td class="num">bin/ink_run</td><td><code>INK_NCARD=2</code> CLI</td><td><code>sm_61</code>, <code>dp4a=7,284</code>, <code>0</code> AVX2/FMA/BMI2</td><td><code>3ff5a6c525afe01092f3e7964339fafff3601bd49703f598bf5562425e6b7de8</code></td></tr>
-            <tr><td class="num">bin/inkling-studio</td><td>GTK3 Studio (WCAG AAA)</td><td><code>0</code> Electron/Node, <code>0</code> AVX2/FMA/BMI2</td><td><code>31b61fe1124131657caf107fcddd18cf09449fac2296a994fde79d6b2185622d</code></td></tr>
+            <tr><td class="num">bin/inkling-studio</td><td>GTK3 Studio (WCAG AAA)</td><td><code>0</code> Electron/Node, <code>0</code> AVX2/FMA/BMI2</td><td><code>6e38608659fb7384f22e0c2a90585ca9de80e104cc29a1034df34a33f805947f</code></td></tr>
           </tbody>
         </table>
       </div>
@@ -1098,14 +1098,19 @@ hf download Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF \\
       });
     });
 
-    // 7. Progressive Live Telemetry Badge (when served from front/server.py on :8098/dossier)
-    if (window.location.protocol === "http:" || window.location.protocol === "https:") {
-      const pill = document.getElementById("live-pill");
+    // 7. Progressive Live Telemetry Badge (when served locally from front/server.py on :8098/dossier)
+    const pill = document.getElementById("live-pill");
+    const host = window.location.hostname || "";
+    const isLocalHost = host === "127.0.0.1" || host === "localhost" || host === "::1" || host.endsWith(".local");
+    if ((window.location.protocol === "http:" || window.location.protocol === "https:") && isLocalHost) {
       fetch("/health").then(r => r.ok ? r.json() : null).then(d => {
         if (!d || !d.model) return;
         pill.classList.add("online");
         pill.textContent = `LIVE :${d.port || 8098} · ${d.model} · ${d.transport || "BAR1"}`;
       }).catch(() => {});
+    } else if (host.endsWith("github.io")) {
+      pill.classList.add("online");
+      pill.textContent = "GitHub Pages · Verified pascal-v1.2";
     }
   })();
   </script>
