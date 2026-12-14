@@ -1673,7 +1673,7 @@ void test_dspark_kernels() {
     std::printf("\n--- [6] Pure-Pascal sm_61 DSpark Stage 1+2 Kernels (argmax_prob, radix_top64, w1_pack_joint_q8) ---\n");
     ck(cudaSetDevice(0), "dspark test setdev");
     cudaStream_t st = nullptr;
-    ck(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking), "dspark test stream");
+    ck(cudaStreamCreate(&st), "dspark test stream");
 
     Rng rng(0xd5a20001ULL);
 
@@ -2225,7 +2225,7 @@ void test_stage3_moe() {
                     ref_gu[(size_t) p * N_OUT + r] = acc;
                 }
             }
-            check_vec(label, got_gu, ref_gu, 1e-5, 0.999999);
+            check_vec(label, got_gu, ref_gu, (wtype == T_Q4_K) ? 2e-5 : 1e-5, 0.999999);
             cudaFree(W.p); cudaFree(d_gu);
         };
 

@@ -1578,7 +1578,7 @@ inline void moe_down(const DW& down_exps, const int* top_ids,
 
     if (down_exps.type == T_Q8_0) {
         if (use_grp) {
-            int lpr = (lpr_req == 0) ? ((ffs % 64 == 0) ? 4 : 16) : lpr_req;
+            int lpr = (lpr_req == 0) ? ((ffs % 64 == 0) ? 8 : 16) : lpr_req;
             if (lpr <= 4) {
                 const dim3 grid((N_EMB + 63) / 64, grp_gy);
                 detail::k_moe_down_q8s_grp<4><<<grid, 256, 0, st>>>(
@@ -1604,7 +1604,7 @@ inline void moe_down(const DW& down_exps, const int* top_ids,
     } else if (down_exps.type == T_Q4_0 || down_exps.type == T_Q4_1) {
         const bool is_q4_1 = (down_exps.type == T_Q4_1);
         if (use_grp) {
-            int lpr = (lpr_req == 0) ? ((ffs % 64 == 0) ? 2 : 8) : lpr_req;
+            int lpr = (lpr_req == 0) ? ((ffs % 64 == 0) ? 4 : 8) : lpr_req;
             auto launch_q4 = [&](auto q41_tag) {
                 constexpr bool Q41 = decltype(q41_tag)::value;
                 if (lpr == 2) {
