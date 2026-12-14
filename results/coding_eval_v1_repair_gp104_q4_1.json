@@ -1,0 +1,728 @@
+{
+  "model_label": "Inkling-2-Mini-GP104-Q4_1-med-t06-p00-repair2",
+  "model_id": "inkling-2-mini-q4_1-2xp6000",
+  "temperature": 0.0,
+  "think_temperature": 0.6,
+  "retry_think_temperature": 0.9,
+  "top_p": 0.95,
+  "top_k": 0,
+  "presence_penalty": 0.0,
+  "penalty_last_n": 4096,
+  "reasoning_effort": "medium",
+  "thinking_budget_tokens": 24576,
+  "max_tokens": 32768,
+  "max_retries": 2,
+  "total_problems": 20,
+  "pass_at_1": 18,
+  "pass_after_repair_1": 20,
+  "pass_after_repair_2": 20,
+  "tracks_final": {
+    "A_algo_py": "10/10",
+    "B_sys_py": "5/5",
+    "C_cpp17": "5/5"
+  },
+  "median_first_tg_tps": 77.3,
+  "total_tokens": 186923,
+  "total_wall_s": 2461.76,
+  "edac_ce_delta": 0,
+  "hw_before": {
+    "gpus": [
+      {
+        "index": 0,
+        "name": "Quadro P6000",
+        "vram_used_mib": 15106.0,
+        "vram_free_mib": 9331.0,
+        "temp_c": 67.0,
+        "power_w": 75.32
+      },
+      {
+        "index": 1,
+        "name": "Quadro P6000",
+        "vram_used_mib": 13753.0,
+        "vram_free_mib": 10683.0,
+        "temp_c": 67.0,
+        "power_w": 77.78
+      }
+    ],
+    "cpu_pkg_c": 42.0,
+    "edac_ce": 0
+  },
+  "hw_after": {
+    "gpus": [
+      {
+        "index": 0,
+        "name": "Quadro P6000",
+        "vram_used_mib": 15106.0,
+        "vram_free_mib": 9331.0,
+        "temp_c": 75.0,
+        "power_w": 80.05
+      },
+      {
+        "index": 1,
+        "name": "Quadro P6000",
+        "vram_used_mib": 13693.0,
+        "vram_free_mib": 10743.0,
+        "temp_c": 75.0,
+        "power_w": 81.57
+      }
+    ],
+    "cpu_pkg_c": 42.0,
+    "edac_ce": 0
+  },
+  "problems": [
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 336,
+          "completion_tokens": 25243,
+          "reasoning_tokens": 24576,
+          "pp_tps": 345.0,
+          "tg_tps": 90.5,
+          "dspark_acc": 0.5806,
+          "wall_s": 279.931
+        }
+      ],
+      "total_tokens": 25243,
+      "total_wall_s": 279.931,
+      "first_tg_tps": 90.5,
+      "pid": "P01_weighted_intervals",
+      "track": "A_algo_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 533,
+          "completion_tokens": 9741,
+          "reasoning_tokens": 7536,
+          "pp_tps": 370.6,
+          "tg_tps": 86.4,
+          "dspark_acc": 0.5255,
+          "wall_s": 114.196
+        }
+      ],
+      "total_tokens": 9741,
+      "total_wall_s": 114.196,
+      "first_tg_tps": 86.4,
+      "pid": "P02_expr_eval",
+      "track": "A_algo_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 362,
+          "completion_tokens": 3694,
+          "reasoning_tokens": 3136,
+          "pp_tps": 368.2,
+          "tg_tps": 73.3,
+          "dspark_acc": 0.4126,
+          "wall_s": 51.364
+        }
+      ],
+      "total_tokens": 3694,
+      "total_wall_s": 51.364,
+      "first_tg_tps": 73.3,
+      "pid": "P03_exact_linear_solver",
+      "track": "A_algo_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 417,
+          "completion_tokens": 2385,
+          "reasoning_tokens": 1405,
+          "pp_tps": 370.3,
+          "tg_tps": 89.1,
+          "dspark_acc": 0.5239,
+          "wall_s": 27.901
+        }
+      ],
+      "total_tokens": 2385,
+      "total_wall_s": 27.901,
+      "first_tg_tps": 89.1,
+      "pid": "P04_scc_dag_longest_path",
+      "track": "A_algo_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 546,
+          "completion_tokens": 2277,
+          "reasoning_tokens": 1554,
+          "pp_tps": 365.4,
+          "tg_tps": 98.9,
+          "dspark_acc": 0.6066,
+          "wall_s": 24.531
+        }
+      ],
+      "total_tokens": 2277,
+      "total_wall_s": 24.531,
+      "first_tg_tps": 98.9,
+      "pid": "P05_lru_ttl_byte_cache",
+      "track": "A_algo_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": false,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 2,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": false,
+          "meta": {
+            "error_kind": "runtime_error",
+            "error_detail": "          ~~~~~~^^^^^^^^^^^^\n  File \"/tmp/eval_P06_streaming_csv_utf8_ip0m66i6/eval_run.py\", line 20, in feed\n    return self._process(s, final=False)\n           ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^\n  File \"/tmp/eval_P06_streaming_csv_utf8_ip0m66i6/eval_run.py\", line 111, in _process\n    raise ValueError(f\"invalid character {c!r} after closing quote\")\nValueError: invalid character '\"' after closing quote"
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 425,
+          "completion_tokens": 15131,
+          "reasoning_tokens": 13731,
+          "pp_tps": 375.2,
+          "tg_tps": 77.7,
+          "dspark_acc": 0.4671,
+          "wall_s": 195.935
+        },
+        {
+          "attempt": 1,
+          "seed": 43,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 2021,
+          "completion_tokens": 8327,
+          "reasoning_tokens": 6549,
+          "pp_tps": 355.6,
+          "tg_tps": 71.9,
+          "dspark_acc": 0.4156,
+          "wall_s": 121.509
+        }
+      ],
+      "total_tokens": 23458,
+      "total_wall_s": 317.444,
+      "first_tg_tps": 77.7,
+      "pid": "P06_streaming_csv_utf8",
+      "track": "A_algo_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 415,
+          "completion_tokens": 1130,
+          "reasoning_tokens": 384,
+          "pp_tps": 363.0,
+          "tg_tps": 99.9,
+          "dspark_acc": 0.5909,
+          "wall_s": 12.465
+        }
+      ],
+      "total_tokens": 1130,
+      "total_wall_s": 12.465,
+      "first_tg_tps": 99.9,
+      "pid": "P07_myers_diff_patch",
+      "track": "A_algo_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 371,
+          "completion_tokens": 4189,
+          "reasoning_tokens": 2838,
+          "pp_tps": 372.8,
+          "tg_tps": 85.4,
+          "dspark_acc": 0.4991,
+          "wall_s": 50.058
+        }
+      ],
+      "total_tokens": 4189,
+      "total_wall_s": 50.058,
+      "first_tg_tps": 85.4,
+      "pid": "P08_polygon_clip_area",
+      "track": "A_algo_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 519,
+          "completion_tokens": 14049,
+          "reasoning_tokens": 13276,
+          "pp_tps": 364.3,
+          "tg_tps": 72.2,
+          "dspark_acc": 0.419,
+          "wall_s": 195.904
+        }
+      ],
+      "total_tokens": 14049,
+      "total_wall_s": 195.904,
+      "first_tg_tps": 72.2,
+      "pid": "P09_ieee754_fp16_codec",
+      "track": "A_algo_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 517,
+          "completion_tokens": 10269,
+          "reasoning_tokens": 8965,
+          "pp_tps": 366.8,
+          "tg_tps": 70.9,
+          "dspark_acc": 0.4041,
+          "wall_s": 146.327
+        }
+      ],
+      "total_tokens": 10269,
+      "total_wall_s": 146.327,
+      "first_tg_tps": 70.9,
+      "pid": "P10_semver_resolver",
+      "track": "A_algo_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 742,
+          "completion_tokens": 1059,
+          "reasoning_tokens": 581,
+          "pp_tps": 365.0,
+          "tg_tps": 76.9,
+          "dspark_acc": 0.4368,
+          "wall_s": 15.817
+        }
+      ],
+      "total_tokens": 1059,
+      "total_wall_s": 15.817,
+      "first_tg_tps": 76.9,
+      "pid": "P11_fix_bounded_pq",
+      "track": "B_sys_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 502,
+          "completion_tokens": 23362,
+          "reasoning_tokens": 22053,
+          "pp_tps": 368.4,
+          "tg_tps": 72.4,
+          "dspark_acc": 0.4381,
+          "wall_s": 324.238
+        }
+      ],
+      "total_tokens": 23362,
+      "total_wall_s": 324.238,
+      "first_tg_tps": 72.4,
+      "pid": "P12_gitignore_glob",
+      "track": "B_sys_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 560,
+          "completion_tokens": 3952,
+          "reasoning_tokens": 3133,
+          "pp_tps": 358.7,
+          "tg_tps": 78.0,
+          "dspark_acc": 0.4502,
+          "wall_s": 52.255
+        }
+      ],
+      "total_tokens": 3952,
+      "total_wall_s": 52.255,
+      "first_tg_tps": 78.0,
+      "pid": "P13_binary_tlv_decoder",
+      "track": "B_sys_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": false,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 2,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": false,
+          "meta": {
+            "error_kind": "assertion_failed",
+            "error_detail": "Traceback (most recent call last):\n  File \"/tmp/eval_P14_sql_window_engine_7pwsgeei/eval_run.py\", line 103, in <module>\n    assert res[2][\"rk\"] == 1 and res[3][\"rk\"] == 1 and res[0][\"rk\"] == 3 and res[4][\"rk\"] == 4\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError"
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 551,
+          "completion_tokens": 4977,
+          "reasoning_tokens": 4098,
+          "pp_tps": 364.1,
+          "tg_tps": 76.5,
+          "dspark_acc": 0.4418,
+          "wall_s": 66.542
+        },
+        {
+          "attempt": 1,
+          "seed": 43,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 1606,
+          "completion_tokens": 13177,
+          "reasoning_tokens": 12216,
+          "pp_tps": 359.0,
+          "tg_tps": 67.9,
+          "dspark_acc": 0.3911,
+          "wall_s": 198.526
+        }
+      ],
+      "total_tokens": 18154,
+      "total_wall_s": 265.068,
+      "first_tg_tps": 76.5,
+      "pid": "P14_sql_window_engine",
+      "track": "B_sys_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 588,
+          "completion_tokens": 5206,
+          "reasoning_tokens": 4495,
+          "pp_tps": 374.0,
+          "tg_tps": 76.9,
+          "dspark_acc": 0.4469,
+          "wall_s": 69.301
+        }
+      ],
+      "total_tokens": 5206,
+      "total_wall_s": 69.301,
+      "first_tg_tps": 76.9,
+      "pid": "P15_hybrid_rate_limiter",
+      "track": "B_sys_py"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 401,
+          "completion_tokens": 1194,
+          "reasoning_tokens": 618,
+          "pp_tps": 361.8,
+          "tg_tps": 74.1,
+          "dspark_acc": 0.4092,
+          "wall_s": 17.237
+        }
+      ],
+      "total_tokens": 1194,
+      "total_wall_s": 17.237,
+      "first_tg_tps": 74.1,
+      "pid": "P16_cpp_spsc_ring",
+      "track": "C_cpp17"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 826,
+          "completion_tokens": 2683,
+          "reasoning_tokens": 1555,
+          "pp_tps": 362.5,
+          "tg_tps": 110.1,
+          "dspark_acc": 0.6919,
+          "wall_s": 26.648
+        }
+      ],
+      "total_tokens": 2683,
+      "total_wall_s": 26.648,
+      "first_tg_tps": 110.1,
+      "pid": "P17_cpp_quant_dot",
+      "track": "C_cpp17"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 581,
+          "completion_tokens": 2739,
+          "reasoning_tokens": 2189,
+          "pp_tps": 369.1,
+          "tg_tps": 75.0,
+          "dspark_acc": 0.4267,
+          "wall_s": 38.121
+        }
+      ],
+      "total_tokens": 2739,
+      "total_wall_s": 38.121,
+      "first_tg_tps": 75.0,
+      "pid": "P18_cpp_aligned_arena",
+      "track": "C_cpp17"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 957,
+          "completion_tokens": 25265,
+          "reasoning_tokens": 24576,
+          "pp_tps": 362.2,
+          "tg_tps": 79.1,
+          "dspark_acc": 0.4971,
+          "wall_s": 321.943
+        }
+      ],
+      "total_tokens": 25265,
+      "total_wall_s": 321.943,
+      "first_tg_tps": 79.1,
+      "pid": "P19_cpp_fix_interval_set",
+      "track": "C_cpp17"
+    },
+    {
+      "passed": true,
+      "pass_at_1": true,
+      "pass_after_repair_1": true,
+      "pass_after_repair_2": true,
+      "attempts_used": 1,
+      "attempts": [
+        {
+          "attempt": 0,
+          "seed": 42,
+          "passed": true,
+          "meta": {
+            "error_kind": "pass",
+            "error_detail": ""
+          },
+          "finish_reason": "stop",
+          "prompt_tokens": 540,
+          "completion_tokens": 6874,
+          "reasoning_tokens": 5667,
+          "pp_tps": 366.4,
+          "tg_tps": 66.5,
+          "dspark_acc": 0.3657,
+          "wall_s": 104.907
+        }
+      ],
+      "total_tokens": 6874,
+      "total_wall_s": 104.907,
+      "first_tg_tps": 66.5,
+      "pid": "P20_cpp_aho_corasick",
+      "track": "C_cpp17"
+    }
+  ]
+}

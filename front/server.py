@@ -571,9 +571,9 @@ class EngineIPCClient:
             "max_tokens": int(params.get("max_tokens", 1024)),
             "temp": float(params.get("temp", 0.6)),
             "think_temp": float(params.get("think_temp", params.get("temp", 0.6))),
-            "ans_temp": float(params.get("ans_temp", 0.0)),
+            "ans_temp": float(params.get("ans_temp", params.get("temp", 0.0))),
             "top_p": float(params.get("top_p", 0.95)),
-            "top_k": int(params.get("top_k", 50)),
+            "top_k": int(params.get("top_k", 0)),
             "min_p": float(params.get("min_p", 0.0)),
             "repeat_penalty": float(params.get("repeat_penalty", 1.0)),
             "presence_penalty": float(params.get("presence_penalty", 0.0)),
@@ -581,9 +581,13 @@ class EngineIPCClient:
             "penalty_last_n": int(params.get("penalty_last_n", 64)),
             "seed": int(params.get("seed", 0)),
             "stop_tokens": [int(x) for x in params.get("stop_tokens", [200006])],
+            "repeat_stop_tokens": int(params.get("repeat_stop_tokens", 256)),
+            "reasoning_close_retry": bool(params.get("reasoning_close_retry", True)),
         }
         if params.get("thinking_budget_tokens") is not None:
             cmd["thinking_budget_tokens"] = int(params["thinking_budget_tokens"])
+        if params.get("answer_reserve_tokens") is not None:
+            cmd["answer_reserve_tokens"] = int(params["answer_reserve_tokens"])
 
         try:
             self._send_json(cmd)
@@ -994,7 +998,7 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(400, {"error": {"message": "'messages' must be a non-empty list", "type": "invalid_request_error"}})
             return
 
-        # Resolve Inkling-2 reasoning_effort (supports string effort_map or float [0.0, 0.99])
+        # Resolve Inkling-2 reasoning_effort (supports "auto", string effort_map, or float [0.0, 0.99])
         effort = body.get("reasoning_effort")
         if effort is None:
             ctk = body.get("chat_template_kwargs") or {}
@@ -1002,6 +1006,31 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
                 effort = "none"
             else:
                 effort = st.config.get("reasoning_effort", "high")
+
+        auto_budget: Optional[int] = None
+        if isinstance(effort, str) and effort.strip().lower() == "auto":
+            user_txt = " ".join(
+                str(m.get("content") or "") for m in messages if m.get("role") in ("user", "system")
+            ).lower()
+            is_hard = (
+                len(user_txt) > 360
+                or "```" in user_txt
+                or any(kw in user_txt for kw in (
+                    "implement", "algorithm", "c++", "python", "prove", "optimize",
+                    "concurrent", "lock-free", "debug", "refactor", "assert", "complexity",
+                    "failed execution verification", "root cause",
+                ))
+            )
+            if is_hard:
+                effort = "high"
+                auto_budget = 24576
+            elif len(user_txt) > 120:
+                effort = "medium"
+                auto_budget = 12288
+            else:
+                effort = "low"
+                auto_budget = 4096
+
         try:
             eff_num = resolve_reasoning_effort(effort)
         except ValueError as exc:
@@ -1017,19 +1046,45 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
             return
 
         samp_cfg = st.config.get("sampling") or {}
-        temp = float(body.get("temperature", samp_cfg.get("temperature", 0.6)))
-        think_temp = float(body.get("think_temperature", samp_cfg.get("think_temperature", temp)))
-        ans_temp = float(body.get("answer_temperature", body.get("ans_temp", samp_cfg.get("answer_temperature", 0.0))))
-        max_tokens = int(body.get("max_tokens", body.get("max_completion_tokens", st.config.get("max_tokens", 2048))))
+        has_req_temp = ("temperature" in body and body["temperature"] is not None)
+        has_req_think = ("think_temperature" in body and body["think_temperature"] is not None)
+        has_req_ans = (
+            ("answer_temperature" in body and body["answer_temperature"] is not None)
+            or ("ans_temp" in body and body["ans_temp"] is not None)
+        )
+        temp = float(body["temperature"]) if has_req_temp else float(samp_cfg.get("temperature", 0.0))
+        if has_req_think:
+            think_temp = float(body["think_temperature"])
+        elif eff_num > 0.0 and samp_cfg.get("think_temperature") is not None:
+            think_temp = float(samp_cfg["think_temperature"])
+        else:
+            think_temp = temp
+
+        if has_req_ans:
+            ans_temp = float(body.get("answer_temperature", body.get("ans_temp")))
+        elif has_req_temp:
+            ans_temp = temp
+        else:
+            ans_temp = float(samp_cfg.get("answer_temperature", temp))
+
+        max_tokens = int(body.get("max_tokens", body.get("max_completion_tokens", st.config.get("max_tokens", 16384))))
         top_p = float(body.get("top_p", samp_cfg.get("top_p", 0.95)))
-        top_k = int(body.get("top_k", samp_cfg.get("top_k", 50)))
+        top_k = int(body.get("top_k", samp_cfg.get("top_k", 0)))
         min_p = float(body.get("min_p", samp_cfg.get("min_p", 0.0)))
         repeat_penalty = float(body.get("repeat_penalty", samp_cfg.get("repeat_penalty", 1.0)))
         presence_penalty = float(body.get("presence_penalty", samp_cfg.get("presence_penalty", 0.0)))
         frequency_penalty = float(body.get("frequency_penalty", samp_cfg.get("frequency_penalty", 0.0)))
-        penalty_last_n = int(body.get("penalty_last_n", samp_cfg.get("penalty_last_n", 64)))
+        penalty_last_n = int(body.get("penalty_last_n", samp_cfg.get("penalty_last_n", 4096)))
         seed = int(body.get("seed", samp_cfg.get("seed", 0)) or 0)
-        think_budget = body.get("thinking_budget_tokens", st.config.get("thinking_budget_tokens"))
+
+        think_budget = body.get("reasoning_budget_tokens")
+        if think_budget is None:
+            think_budget = body.get("thinking_budget_tokens")
+        if think_budget is None:
+            think_budget = auto_budget if auto_budget is not None else st.config.get("thinking_budget_tokens")
+        answer_reserve = body.get("answer_reserve_tokens", st.config.get("answer_reserve_tokens"))
+        repeat_stop = int(body.get("repeat_stop_tokens", st.config.get("repeat_stop_tokens", 256)))
+        close_retry = bool(body.get("reasoning_close_retry", st.config.get("reasoning_close_retry", True)))
         stream = bool(body.get("stream", False))
 
         stop_seqs: List[str] = []
@@ -1058,6 +1113,9 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
             "seed": seed,
             "stop_tokens": stop_tokens,
             "thinking_budget_tokens": think_budget,
+            "answer_reserve_tokens": answer_reserve,
+            "repeat_stop_tokens": repeat_stop,
+            "reasoning_close_retry": close_retry,
             "_initial_parser_mode": initial_parser_mode,
         }
         if "_mock_tokens" in body and st.ipc.mock_mode:

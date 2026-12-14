@@ -25,7 +25,7 @@ namespace ink {
 
 namespace {
 
-constexpr int RING_CLEAR_PERIOD = 96;  // Zero ring buffers every 96 tags (well under 16-bit 256-tag wrap)
+[[maybe_unused]] constexpr int RING_CLEAR_PERIOD = 96;  // Zero ring buffers every 96 tags (well under 16-bit 256-tag wrap)
 constexpr int ATTN_GLOBAL_SPLITS = 8;  // Split-K factor on global attention layers (<= ATTN_SPLIT_MAX)
 
 void eck(cudaError_t e, const char* what) {
@@ -50,20 +50,6 @@ void* whost(CardWork& W, size_t bytes) {
     eck(cudaHostAlloc(&p, bytes, cudaHostAllocPortable), "whost cudaHostAlloc");
     W.host_allocs.push_back(p);
     return p;
-}
-
-inline uint64_t xorshift64(uint64_t& s) {
-    if (s == 0) s = 0x9e3779b97f4a7c15ULL;
-    uint64_t x = s;
-    x ^= x >> 12;
-    x ^= x << 25;
-    x ^= x >> 27;
-    s = x;
-    return x * 0x2545F4914F6CDD1DULL;
-}
-
-inline double rand_uniform01(uint64_t& s) {
-    return (double) (xorshift64(s) >> 11) * (1.0 / 9007199254740992.0);
 }
 
 }  // namespace
@@ -134,10 +120,16 @@ InklingEngine::InklingEngine(InklingModel& model, const EngineOpts& opts)
         W.moe_exp_cnt   = reinterpret_cast<int*>(wmalloc(W, (size_t) N_EXP * sizeof(int)));
         W.moe_exp_pairs = reinterpret_cast<int*>(wmalloc(W, (size_t) N_EXP * MOE_GRP_STRIDE * sizeof(int)));
 
-        // LM head & argmax scratch
+        // LM head & argmax/top-k/penalty scratch
         W.head_logits = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * (size_t) cm.n_vocab * sizeof(float)));
         W.best_val    = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * sizeof(float)));
         W.best_idx    = reinterpret_cast<int*>(wmalloc(W, (size_t) INK_MAXT * sizeof(int)));
+        W.topk_val    = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * INK_TOPK_N * sizeof(float)));
+        W.topk_idx    = reinterpret_cast<int*>(wmalloc(W, (size_t) INK_MAXT * INK_TOPK_N * sizeof(int)));
+        W.pen_tok     = reinterpret_cast<int*>(wmalloc(W, (size_t) INK_MAXT * INK_PEN_MAX_UNIQUE * sizeof(int)));
+        W.pen_cnt     = reinterpret_cast<int*>(wmalloc(W, (size_t) INK_MAXT * INK_PEN_MAX_UNIQUE * sizeof(int)));
+        W.pen_n       = reinterpret_cast<int*>(wmalloc(W, (size_t) INK_MAXT * sizeof(int)));
+        W.pen_par     = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * 3 * sizeof(float)));
 
         // KV Cache across all 48 virtual slots (40 SWA-1024 circular + 8 global)
         for (int v = 0; v < N_VIRT; ++v) {
@@ -166,6 +158,12 @@ InklingEngine::InklingEngine(InklingModel& model, const EngineOpts& opts)
         W.host_emb      = reinterpret_cast<float*>(whost(W, (size_t) INK_MAXT * N_EMB * sizeof(float)));
         W.host_best_val = reinterpret_cast<float*>(whost(W, (size_t) INK_MAXT * sizeof(float)));
         W.host_best_idx = reinterpret_cast<int*>(whost(W, (size_t) INK_MAXT * sizeof(int)));
+        W.host_topk_val = reinterpret_cast<float*>(whost(W, (size_t) INK_MAXT * INK_TOPK_N * sizeof(float)));
+        W.host_topk_idx = reinterpret_cast<int*>(whost(W, (size_t) INK_MAXT * INK_TOPK_N * sizeof(int)));
+        W.host_pen_tok  = reinterpret_cast<int*>(whost(W, (size_t) INK_MAXT * INK_PEN_MAX_UNIQUE * sizeof(int)));
+        W.host_pen_cnt  = reinterpret_cast<int*>(whost(W, (size_t) INK_MAXT * INK_PEN_MAX_UNIQUE * sizeof(int)));
+        W.host_pen_n    = reinterpret_cast<int*>(whost(W, (size_t) INK_MAXT * sizeof(int)));
+        W.host_pen_par  = reinterpret_cast<float*>(whost(W, (size_t) INK_MAXT * 3 * sizeof(float)));
 
         if (opts_.route_count) {
             W.route_cnt = reinterpret_cast<unsigned*>(wmalloc(W, (size_t) N_PHYS * N_EXP * sizeof(unsigned)));
@@ -253,6 +251,24 @@ void InklingEngine::dspark_draft(int pos0, int anchor_tok, int block_size,
     std::vector<cudaStream_t> sts(NCARD);
     for (int c = 0; c < NCARD; ++c) sts[(size_t) c] = cards_[(size_t) c].st;
     ds_->draft(m_, ds_states_, sts, pos0, anchor_tok, block_size, out_drafts, temp, rng_state);
+    last_dspark_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
+}
+
+void InklingEngine::dspark_draft_dist(int pos0, int anchor_tok, int block_size,
+                                      const SamplingParams& sp, const PenaltyRow* pen_opt,
+                                      std::vector<int>& out_drafts, std::vector<Dist>& out_q_dists,
+                                      uint64_t* rng_state) {
+    if (!ds_ || ds_states_.empty()) {
+        out_drafts.clear();
+        out_q_dists.clear();
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<cudaStream_t> sts(NCARD);
+    for (int c = 0; c < NCARD; ++c) sts[(size_t) c] = cards_[(size_t) c].st;
+    ds_->draft_dist(m_, ds_states_, sts, pos0, anchor_tok, block_size, sp, pen_opt,
+                    out_drafts, out_q_dists, rng_state);
     last_dspark_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t0).count();
 }
@@ -877,13 +893,104 @@ std::vector<float> InklingEngine::last_logits(int T) const {
     return out;
 }
 
+std::vector<std::vector<Cand>> InklingEngine::top_tokens(
+    int n_rows, const std::vector<PenaltyRow>& pens, int row0) const {
+    if (n_rows <= 0 || row0 < 0 || row0 + n_rows > last_T_) {
+        throw std::runtime_error("engine::top_tokens: row range out of bounds");
+    }
+    const bool any_pen = !pens.empty();
+    if (any_pen && (int) pens.size() != n_rows) {
+        throw std::runtime_error("engine::top_tokens: pens.size() != n_rows");
+    }
+
+    // Launch GPU Top-128 (+ sparse in-place penalties) across all cards in parallel
+    for (int c = 0; c < NCARD; ++c) {
+        const auto& cm = m_.card(c);
+        const auto& W = cards_[(size_t) c];
+        eck(cudaSetDevice(W.dev), "top_tokens setdev");
+
+        bool card_has_pen = false;
+        if (any_pen) {
+            for (int r = 0; r < n_rows; ++r) {
+                const auto& pr = pens[(size_t) r];
+                const int np = std::min((int) pr.tokens.size(), INK_PEN_MAX_UNIQUE);
+                W.host_pen_n[r] = np;
+                W.host_pen_par[r * 3 + 0] = pr.repeat;
+                W.host_pen_par[r * 3 + 1] = pr.freq;
+                W.host_pen_par[r * 3 + 2] = pr.present;
+                if (np > 0) {
+                    card_has_pen = true;
+                    std::memcpy(W.host_pen_tok + (size_t) r * INK_PEN_MAX_UNIQUE,
+                                pr.tokens.data(), (size_t) np * sizeof(int));
+                    std::memcpy(W.host_pen_cnt + (size_t) r * INK_PEN_MAX_UNIQUE,
+                                pr.counts.data(), (size_t) np * sizeof(int));
+                    eck(cudaMemcpyAsync(W.pen_tok + (size_t) r * INK_PEN_MAX_UNIQUE,
+                                        W.host_pen_tok + (size_t) r * INK_PEN_MAX_UNIQUE,
+                                        (size_t) np * sizeof(int), cudaMemcpyHostToDevice, W.st), "pen_tok h2d");
+                    eck(cudaMemcpyAsync(W.pen_cnt + (size_t) r * INK_PEN_MAX_UNIQUE,
+                                        W.host_pen_cnt + (size_t) r * INK_PEN_MAX_UNIQUE,
+                                        (size_t) np * sizeof(int), cudaMemcpyHostToDevice, W.st), "pen_cnt h2d");
+                }
+            }
+            if (card_has_pen) {
+                eck(cudaMemcpyAsync(W.pen_n, W.host_pen_n, (size_t) n_rows * sizeof(int),
+                                    cudaMemcpyHostToDevice, W.st), "pen_n h2d");
+                eck(cudaMemcpyAsync(W.pen_par, W.host_pen_par, (size_t) n_rows * 3 * sizeof(float),
+                                    cudaMemcpyHostToDevice, W.st), "pen_par h2d");
+            }
+        }
+
+        float* row_logits = W.head_logits + (size_t) row0 * (size_t) cm.n_vocab;
+        topk_rows_penalized(
+            row_logits, n_rows, cm.n_vocab, cm.vocab0, N_VOCAB_UNPAD,
+            card_has_pen ? W.pen_tok : nullptr,
+            card_has_pen ? W.pen_cnt : nullptr,
+            card_has_pen ? W.pen_n   : nullptr,
+            INK_PEN_MAX_UNIQUE,
+            card_has_pen ? W.pen_par : nullptr,
+            W.topk_val, W.topk_idx, W.st);
+
+        const size_t k_elems = (size_t) n_rows * INK_TOPK_N;
+        eck(cudaMemcpyAsync(W.host_topk_val, W.topk_val, k_elems * sizeof(float),
+                            cudaMemcpyDeviceToHost, W.st), "topk_val d2h");
+        eck(cudaMemcpyAsync(W.host_topk_idx, W.topk_idx, k_elems * sizeof(int),
+                            cudaMemcpyDeviceToHost, W.st), "topk_idx d2h");
+    }
+
+    for (int c = 0; c < NCARD; ++c) {
+        eck(cudaSetDevice(cards_[(size_t) c].dev), "top_tokens sync setdev");
+        eck(cudaStreamSynchronize(cards_[(size_t) c].st), "top_tokens sync");
+    }
+
+    // Merge NCARD sorted Top-128 lists into global Top-128 per row
+    std::vector<std::vector<Cand>> out((size_t) n_rows);
+    for (int r = 0; r < n_rows; ++r) {
+        auto& dst = out[(size_t) r];
+        dst.reserve((size_t) NCARD * INK_TOPK_N);
+        for (int c = 0; c < NCARD; ++c) {
+            const auto& W = cards_[(size_t) c];
+            const float* vs = W.host_topk_val + (size_t) r * INK_TOPK_N;
+            const int* is   = W.host_topk_idx + (size_t) r * INK_TOPK_N;
+            for (int k = 0; k < INK_TOPK_N; ++k) {
+                if (is[k] >= 0 && std::isfinite(vs[k])) {
+                    dst.push_back({vs[k], is[k]});
+                }
+            }
+        }
+        std::sort(dst.begin(), dst.end(), [](const Cand& a, const Cand& b) {
+            return (a.val != b.val) ? (a.val > b.val) : (a.id < b.id);
+        });
+        if ((int) dst.size() > INK_TOPK_N) dst.resize(INK_TOPK_N);
+    }
+    return out;
+}
+
 int InklingEngine::sample_row(int row, const SamplingParams& sp,
                               const std::vector<int>& history, uint64_t& rng) const {
     if (row < 0 || row >= last_T_) {
         throw std::runtime_error("engine::sample_row: row out of range");
     }
-    const bool neutral_pen = (sp.repeat_penalty == 1.0f && sp.presence_penalty == 0.0f &&
-                              sp.frequency_penalty == 0.0f);
+    const bool neutral_pen = !has_penalties(sp);
     if (sp.temp <= 0.0f && neutral_pen) {
         float best_v = cards_[0].host_best_val[row];
         int best_i = cards_[0].host_best_idx[row];
@@ -898,102 +1005,13 @@ int InklingEngine::sample_row(int row, const SamplingParams& sp,
         return best_i;
     }
 
-    // Download row's full unpadded logits across cards
-    std::vector<float> logits(N_VOCAB_UNPAD);
-    for (int c = 0; c < NCARD; ++c) {
-        const auto& cm = m_.card(c);
-        const auto& W = cards_[(size_t) c];
-        if (cm.vocab0 >= N_VOCAB_UNPAD) continue;
-        const int n_valid = std::min(cm.n_vocab, N_VOCAB_UNPAD - cm.vocab0);
-        eck(cudaSetDevice(W.dev), "sample setdev");
-        eck(cudaMemcpy(logits.data() + cm.vocab0,
-                       W.head_logits + (size_t) row * (size_t) cm.n_vocab,
-                       (size_t) n_valid * sizeof(float), cudaMemcpyDeviceToHost), "sample dl");
+    std::vector<PenaltyRow> pens;
+    if (!neutral_pen) {
+        pens.push_back(build_penalty_row(history, sp, N_VOCAB_UNPAD));
     }
-
-    // Apply sparse O(k) repetition / presence / frequency penalties over penalty_last_n
-    if (!neutral_pen && !history.empty() && sp.penalty_last_n > 0) {
-        const size_t n_hist = history.size();
-        const size_t start = (n_hist > (size_t) sp.penalty_last_n) ? (n_hist - (size_t) sp.penalty_last_n) : 0;
-        std::unordered_map<int, int> counts;
-        counts.reserve(n_hist - start);
-        for (size_t i = start; i < n_hist; ++i) {
-            const int tok = history[i];
-            if (tok >= 0 && tok < N_VOCAB_UNPAD) counts[tok]++;
-        }
-        for (const auto& kv : counts) {
-            float& lg = logits[(size_t) kv.first];
-            if (sp.repeat_penalty != 1.0f) {
-                lg = (lg > 0.0f) ? (lg / sp.repeat_penalty) : (lg * sp.repeat_penalty);
-            }
-            lg -= sp.presence_penalty + sp.frequency_penalty * (float) kv.second;
-        }
-    }
-
-    if (sp.temp <= 0.0f) {
-        int best_i = 0;
-        float best_v = logits[0];
-        for (int i = 1; i < N_VOCAB_UNPAD; ++i) {
-            if (logits[(size_t) i] > best_v) {
-                best_v = logits[(size_t) i];
-                best_i = i;
-            }
-        }
-        return best_i;
-    }
-
-    // Top-K pre-selection -> softmax -> Min-P -> Top-P -> categorical sample
-    const int k = (sp.top_k > 0 && sp.top_k < N_VOCAB_UNPAD) ? sp.top_k : std::min(256, N_VOCAB_UNPAD);
-    std::vector<std::pair<float, int>> cands;
-    cands.reserve(N_VOCAB_UNPAD);
-    for (int i = 0; i < N_VOCAB_UNPAD; ++i) cands.emplace_back(logits[(size_t) i], i);
-    std::nth_element(cands.begin(), cands.begin() + k, cands.end(),
-                     [](const auto& a, const auto& b) {
-                         return a.first != b.first ? a.first > b.first : a.second < b.second;
-                     });
-    cands.resize((size_t) k);
-    std::sort(cands.begin(), cands.end(),
-              [](const auto& a, const auto& b) {
-                  return a.first != b.first ? a.first > b.first : a.second < b.second;
-              });
-
-    const float inv_t = 1.0f / sp.temp;
-    const float max_l = cands[0].first;
-    std::vector<double> probs((size_t) k);
-    double sum_p = 0.0;
-    for (int i = 0; i < k; ++i) {
-        probs[(size_t) i] = std::exp((double) ((cands[(size_t) i].first - max_l) * inv_t));
-        sum_p += probs[(size_t) i];
-    }
-    for (int i = 0; i < k; ++i) probs[(size_t) i] /= sum_p;
-
-    // Min-P & Top-P truncation
-    int keep_n = k;
-    if (sp.min_p > 0.0f) {
-        const double thresh = probs[0] * (double) sp.min_p;
-        keep_n = 1;
-        while (keep_n < k && probs[(size_t) keep_n] >= thresh) ++keep_n;
-    }
-    if (sp.top_p > 0.0f && sp.top_p < 1.0f) {
-        double cum = 0.0;
-        int tp_n = 0;
-        while (tp_n < keep_n) {
-            cum += probs[(size_t) tp_n];
-            ++tp_n;
-            if (cum >= (double) sp.top_p) break;
-        }
-        keep_n = std::max(1, tp_n);
-    }
-
-    double norm_s = 0.0;
-    for (int i = 0; i < keep_n; ++i) norm_s += probs[(size_t) i];
-    const double u = rand_uniform01(rng) * norm_s;
-    double acc = 0.0;
-    for (int i = 0; i < keep_n; ++i) {
-        acc += probs[(size_t) i];
-        if (acc >= u) return cands[(size_t) i].second;
-    }
-    return cands[(size_t) (keep_n - 1)].second;
+    const auto top = top_tokens(1, pens, row);
+    const Dist d = make_dist(top[0], sp);
+    return draw_dist(d, rng);
 }
 
 std::vector<long> InklingEngine::free_vram_mib() const {

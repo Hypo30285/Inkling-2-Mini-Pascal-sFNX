@@ -14,6 +14,7 @@
 
 #include "dspark.hpp"
 #include "model.hpp"
+#include "sampler.hpp"
 
 namespace ink {
 
@@ -25,18 +26,6 @@ struct EngineOpts {
     bool phase_trace = false;       // INK_PHASE_TRACE=1: per-phase CUDA event profiling
     bool route_count = false;       // record [24][128] expert selection histogram
     int prefill_chunk = 128;        // PF_C chunk size (64, 128, or 256)
-};
-
-struct SamplingParams {
-    float temp = 0.0f;
-    float top_p = 1.0f;
-    int top_k = 50;
-    float min_p = 0.0f;
-    float repeat_penalty = 1.0f;
-    float presence_penalty = 0.0f;
-    float frequency_penalty = 0.0f;
-    int penalty_last_n = 64;
-    uint64_t seed = 0;
 };
 
 struct PhaseStats {
@@ -106,10 +95,16 @@ struct CardWork {
     int* moe_exp_cnt = nullptr;         // [N_EXP] unique-expert counts (T > 1 grouping)
     int* moe_exp_pairs = nullptr;       // [N_EXP * 32] grouped pair indices (verify & prefill)
 
-    // LM head & argmax/top-k scratch
+    // LM head & argmax/top-k/penalty scratch
     float* head_logits = nullptr;       // [INK_MAXT * n_vocab_card]
     float* best_val = nullptr;          // [INK_MAXT]
     int* best_idx = nullptr;            // [INK_MAXT]
+    float* topk_val = nullptr;          // [INK_MAXT * INK_TOPK_N]
+    int* topk_idx = nullptr;            // [INK_MAXT * INK_TOPK_N]
+    int* pen_tok = nullptr;             // [INK_MAXT * INK_PEN_MAX_UNIQUE]
+    int* pen_cnt = nullptr;             // [INK_MAXT * INK_PEN_MAX_UNIQUE]
+    int* pen_n = nullptr;               // [INK_MAXT]
+    float* pen_par = nullptr;           // [INK_MAXT * 3] {repeat, freq, present}
 
     // KV Cache across all 48 virtual slots:
     //   - 40 SWA slots: circular [SWA_WINDOW + INK_MAXT, KV_DIM_CARD]
@@ -136,10 +131,16 @@ struct CardWork {
     int* ctl_dev = nullptr;
     unsigned* tag_dev = nullptr;
 
-    // Pinned host staging for token embeddings & output argmax
+    // Pinned host staging for token embeddings, output argmax, top-k & sparse penalties
     float* host_emb = nullptr;          // [INK_MAXT * N_EMB]
     float* host_best_val = nullptr;     // [INK_MAXT]
     int* host_best_idx = nullptr;       // [INK_MAXT]
+    float* host_topk_val = nullptr;     // [INK_MAXT * INK_TOPK_N]
+    int* host_topk_idx = nullptr;       // [INK_MAXT * INK_TOPK_N]
+    int* host_pen_tok = nullptr;        // [INK_MAXT * INK_PEN_MAX_UNIQUE]
+    int* host_pen_cnt = nullptr;        // [INK_MAXT * INK_PEN_MAX_UNIQUE]
+    int* host_pen_n = nullptr;          // [INK_MAXT]
+    float* host_pen_par = nullptr;      // [INK_MAXT * 3]
 
     // CUDA graphs for T = 1..INK_MAXT
     cudaGraphExec_t win_graphs[INK_MAXT + 1] = {};
@@ -174,7 +175,11 @@ public:
     // Read full unpadded logits [T * N_VOCAB_UNPAD] from the last window()/verify() call.
     std::vector<float> last_logits(int T) const;
 
-    // Sample next token from row `row` (0..T-1) of the last window/verify logits using SamplingParams.
+    // GPU Top-128 candidate extraction across rows [row0 .. row0 + n_rows - 1] with sparse GPU penalties.
+    // Mutates head_logits[row0..row0+n_rows-1] in-place when penalties are non-empty; call once per verify().
+    std::vector<std::vector<Cand>> top_tokens(int n_rows, const std::vector<PenaltyRow>& pens, int row0 = 0) const;
+
+    // Sample next token from row `row` (0..T-1) of the last window/verify logits using GPU Top-128 + SamplingParams.
     int sample_row(int row, const SamplingParams& sp, const std::vector<int>& history, uint64_t& rng) const;
 
     // Attach optional DSpark speculative drafter
@@ -183,6 +188,10 @@ public:
     void dspark_inject(int n_rows, int pos0);
     void dspark_draft(int pos0, int anchor_tok, int block_size, std::vector<int>& out_drafts,
                       float temp = 0.0f, uint64_t* rng_state = nullptr);
+    void dspark_draft_dist(int pos0, int anchor_tok, int block_size,
+                           const SamplingParams& sp, const PenaltyRow* pen_opt,
+                           std::vector<int>& out_drafts, std::vector<Dist>& out_q_dists,
+                           uint64_t* rng_state = nullptr);
 
     // Warm CUDA graphs for common window sizes (T = 1, 2, 4, 8)
     void warm_graphs();

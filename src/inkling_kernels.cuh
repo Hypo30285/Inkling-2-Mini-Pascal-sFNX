@@ -908,6 +908,189 @@ static __global__ void __launch_bounds__(256) k_argmax_rows(
     }
 }
 
+static __device__ __forceinline__ unsigned tk_key(float v) {
+    if (!isfinite(v)) return 0u;
+    if (v == 0.0f) v = 0.0f;  // canonicalize -0.0f -> +0.0f for deterministic ID tie-break
+    const unsigned u = __float_as_uint(v);
+    return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
+}
+
+// Pure-Pascal sm_61 GPU Top-128 selector with sparse in-place repetition/presence/frequency penalties.
+// One CTA (512 threads) per verify row; zero Volta __match_any_sync, zero register spills.
+static __global__ void __launch_bounds__(512) k_topk_rows(
+    float* __restrict__ logits,
+    int n_vocab_card,
+    int vocab0,
+    int n_valid,
+    const int* __restrict__ pen_tok,
+    const int* __restrict__ pen_cnt,
+    const int* __restrict__ pen_n,
+    int pen_stride,
+    const float* __restrict__ pen_par,
+    float* __restrict__ out_v,
+    int* __restrict__ out_i) {
+    constexpr int T_THR = 512;
+    constexpr int T_N   = 128;
+    constexpr int T_CAP = 256;
+    const int row  = blockIdx.x;
+    const int tid  = threadIdx.x;
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+
+    if (n_valid <= 0) {
+        if (tid < T_N) {
+            out_v[row * T_N + tid] = -INFINITY;
+            out_i[row * T_N + tid] = -1;
+        }
+        return;
+    }
+
+    float* L = logits + (size_t) row * (size_t) n_vocab_card;
+
+    // 1. Sparse in-place penalties on this card's vocabulary slice (O(penalty_last_n), zero full-vocab scan)
+    if (pen_n != nullptr && pen_par != nullptr) {
+        const int np = pen_n[row];
+        if (np > 0) {
+            const float repeat  = pen_par[row * 3 + 0];
+            const float freq    = pen_par[row * 3 + 1];
+            const float present = pen_par[row * 3 + 2];
+            const int* rtok = pen_tok + (size_t) row * (size_t) pen_stride;
+            const int* rcnt = pen_cnt + (size_t) row * (size_t) pen_stride;
+            for (int i = tid; i < np; i += T_THR) {
+                const int loc = rtok[i] - vocab0;
+                const int cnt = rcnt[i];
+                if (loc < 0 || loc >= n_valid || cnt <= 0) continue;
+                float l = L[loc];
+                l = (l <= 0.0f) ? (l * repeat) : (l / repeat);
+                L[loc] = l - (float) cnt * freq - present;
+            }
+            __syncthreads();
+        }
+    }
+
+    const int n_keep = (n_valid < T_N) ? n_valid : T_N;
+
+    // 2. Four-pass 8-bit shared-memory radix select for the n_keep-th highest float key
+    __shared__ unsigned hist[256];
+    __shared__ unsigned prefix_s, want_s;
+    unsigned prefix = 0u, mask = 0u, want = (unsigned) n_keep;
+
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        if (tid < 256) hist[tid] = 0u;
+        __syncthreads();
+        for (int j = tid; j < n_valid; j += T_THR) {
+            const unsigned k = tk_key(L[j]);
+            if ((k & mask) == prefix) {
+                atomicAdd(&hist[(k >> shift) & 255u], 1u);
+            }
+        }
+        __syncthreads();
+        if (tid == 0) {
+            unsigned acc = 0u;
+            int b = 255;
+            for (; b > 0; --b) {
+                if (acc + hist[b] >= want) break;
+                acc += hist[b];
+            }
+            prefix_s = prefix | ((unsigned) b << shift);
+            want_s   = want - acc;
+        }
+        __syncthreads();
+        prefix = prefix_s;
+        want   = want_s;
+        mask  |= (255u << shift);
+        __syncthreads();
+    }
+
+    // 3. Gather candidates at or above threshold (tie-break: lowest token ID wins)
+    __shared__ unsigned long long cand[T_CAP];
+    __shared__ unsigned n_cand;
+    if (tid < T_CAP) cand[tid] = 0ull;
+    if (tid == 0) n_cand = 0u;
+    __syncthreads();
+
+    for (int j = tid; j < n_valid; j += T_THR) {
+        const unsigned k = tk_key(L[j]);
+        if (k >= prefix) {
+            const unsigned s = atomicAdd(&n_cand, 1u);
+            if (s < (unsigned) T_CAP) {
+                cand[s] = ((unsigned long long) k << 32) | (0xffffffffu - (unsigned) j);
+            }
+        }
+    }
+    __syncthreads();
+
+    const bool wide = (n_cand > (unsigned) T_CAP);
+    __syncthreads();
+    if (wide) {
+        __shared__ unsigned warp_n[T_THR / 32];
+        if (tid < T_CAP) cand[tid] = 0ull;
+        if (tid == 0) n_cand = 0u;
+        __syncthreads();
+        for (int j = tid; j < n_valid; j += T_THR) {
+            const unsigned k = tk_key(L[j]);
+            if (k > prefix) {
+                const unsigned s = atomicAdd(&n_cand, 1u);
+                if (s < (unsigned) T_CAP) {
+                    cand[s] = ((unsigned long long) k << 32) | (0xffffffffu - (unsigned) j);
+                }
+            }
+        }
+        const unsigned base = (unsigned) n_keep - want;
+        unsigned taken = 0u;
+        for (int jb = 0; jb < n_valid && taken < want; jb += T_THR) {
+            const int j = jb + tid;
+            const bool eq = (j < n_valid) && (tk_key(L[j]) == prefix);
+            const unsigned bal = __ballot_sync(0xffffffffu, eq);
+            if (lane == 0) warp_n[warp] = (unsigned) __popc(bal);
+            __syncthreads();
+            unsigned before = (unsigned) __popc(bal & ((1u << lane) - 1u));
+            unsigned total = 0u;
+            for (int w = 0; w < T_THR / 32; ++w) {
+                if (w < warp) before += warp_n[w];
+                total += warp_n[w];
+            }
+            if (eq && taken + before < want) {
+                cand[base + taken + before] =
+                    ((unsigned long long) prefix << 32) | (0xffffffffu - (unsigned) j);
+            }
+            taken += total;
+            __syncthreads();
+        }
+        __syncthreads();
+    }
+
+    // 4. Bitonic sort cand[0..T_CAP-1] descending on (key, ~local_id)
+    for (int size = 2; size <= T_CAP; size <<= 1) {
+        for (int stride = size >> 1; stride > 0; stride >>= 1) {
+            if (tid < T_CAP) {
+                const int o = tid ^ stride;
+                if (o > tid) {
+                    const bool desc = (tid & size) == 0;
+                    const unsigned long long a = cand[tid];
+                    const unsigned long long b = cand[o];
+                    if (desc ? (a < b) : (a > b)) {
+                        cand[tid] = b;
+                        cand[o]   = a;
+                    }
+                }
+            }
+            __syncthreads();
+        }
+    }
+
+    if (tid < T_N) {
+        if (tid < n_keep && cand[tid] != 0ull) {
+            const int j = (int) (0xffffffffu - (unsigned) (cand[tid] & 0xffffffffu));
+            out_i[row * T_N + tid] = vocab0 + j;
+            out_v[row * T_N + tid] = L[j];
+        } else {
+            out_i[row * T_N + tid] = -1;
+            out_v[row * T_N + tid] = -INFINITY;
+        }
+    }
+}
+
 static __global__ void __launch_bounds__(256) k_vec_add(
     const float* __restrict__ a, const float* __restrict__ b, float* __restrict__ out, int n) {
     const int i = blockIdx.x * 256 + threadIdx.x;
@@ -1259,6 +1442,24 @@ inline void softcap_and_argmax(float* logits, int T, int n_vocab_card, int vocab
                                int* best_idx, cudaStream_t st) {
     if (cap > 0.0f) logit_softcap(logits, T, n_vocab_card, cap, st);
     argmax_rows(logits, T, n_vocab_card, vocab0, n_vocab_unpad, best_val, best_idx, st);
+}
+
+inline void topk_rows_penalized(float* logits, int T, int n_vocab_card, int vocab0,
+                                int n_vocab_unpad,
+                                const int* pen_tok, const int* pen_cnt, const int* pen_n,
+                                int pen_stride, const float* pen_par,
+                                float* out_v, int* out_i, cudaStream_t st) {
+    if (T <= 0 || n_vocab_card <= 0) return;
+    int n_valid = n_vocab_card;
+    if (vocab0 >= n_vocab_unpad) {
+        n_valid = 0;
+    } else if (vocab0 + n_vocab_card > n_vocab_unpad) {
+        n_valid = n_vocab_unpad - vocab0;
+    }
+    detail::k_topk_rows<<<T, 512, 0, st>>>(
+        logits, n_vocab_card, vocab0, n_valid,
+        pen_tok, pen_cnt, pen_n, pen_stride, pen_par,
+        out_v, out_i);
 }
 
 inline void vec_add(const float* a, const float* b, float* out, int n, cudaStream_t st) {

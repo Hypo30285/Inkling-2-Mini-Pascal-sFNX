@@ -30,6 +30,7 @@
 #include "../src/model.hpp"
 #include "../src/peer_probe.hpp"
 #include "../src/peer_ring.cuh"
+#include "../src/sampler.hpp"
 #include "../src/sm61_ops.cuh"
 
 using namespace ink;
@@ -1551,6 +1552,121 @@ void test_moe() {
     ck(cudaStreamDestroy(st), "destroy stream");
 }
 
+void test_topk_and_sampler() {
+    std::printf("\n--- [5] Pure-Pascal sm_61 GPU Top-128 + Sparse Penalties + Leviathan/Chen Speculative Sampling ---\n");
+    ck(cudaSetDevice(0), "topk setdev");
+    cudaStream_t st = nullptr;
+    ck(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking), "topk stream");
+
+    Rng rng(0x5a170001ULL);
+    const int T = 3;
+    const int n_vocab_card = 100032;
+    const int vocab0 = 100032;
+    const int n_vocab_unpad = 200058;
+    const int n_valid = n_vocab_unpad - vocab0;  // 100026 (< n_vocab_card, tests padding mask!)
+
+    std::vector<float> h_logits((size_t) T * n_vocab_card, 999.0f);  // Poison padding slots with 999!
+    for (int r = 0; r < T; ++r) {
+        for (int j = 0; j < n_valid; ++j) {
+            if (r == 2 && j < 400) {
+                h_logits[(size_t) r * n_vocab_card + j] = 10.0f;  // Wide tie test (>256 tied at max!)
+            } else {
+                h_logits[(size_t) r * n_vocab_card + j] = rng.uniform(-12.0f, 12.0f);
+            }
+        }
+    }
+
+    // Row 0: no penalties; Row 1: repeat=1.2, freq=0.15, present=1.5 on 500 tokens; Row 2: wide-tie test
+    const int pen_stride = 600;
+    std::vector<int> h_pen_tok(T * pen_stride, 0), h_pen_cnt(T * pen_stride, 0), h_pen_n = {0, 500, 0};
+    std::vector<float> h_pen_par = {1.0f, 0.0f, 0.0f,  1.2f, 0.15f, 1.5f,  1.0f, 0.0f, 0.0f};
+    for (int i = 0; i < 500; ++i) {
+        h_pen_tok[1 * pen_stride + i] = vocab0 + (i * 197) % n_valid;
+        h_pen_cnt[1 * pen_stride + i] = 1 + (i % 5);
+    }
+
+    // Exact CPU reference
+    std::vector<float> ref_logits = h_logits;
+    for (int i = 0; i < 500; ++i) {
+        const int loc = h_pen_tok[1 * pen_stride + i] - vocab0;
+        const int cnt = h_pen_cnt[1 * pen_stride + i];
+        float l = ref_logits[(size_t) 1 * n_vocab_card + loc];
+        l = (l <= 0.0f) ? (l * 1.2f) : (l / 1.2f);
+        ref_logits[(size_t) 1 * n_vocab_card + loc] = l - (float) cnt * 0.15f - 1.5f;
+    }
+
+    float *d_logits = nullptr, *d_pen_par = nullptr, *d_out_v = nullptr;
+    int *d_pen_tok = nullptr, *d_pen_cnt = nullptr, *d_pen_n = nullptr, *d_out_i = nullptr;
+    ck(cudaMalloc(&d_logits, h_logits.size() * sizeof(float)), "m l");
+    ck(cudaMalloc(&d_pen_tok, h_pen_tok.size() * sizeof(int)), "m pt");
+    ck(cudaMalloc(&d_pen_cnt, h_pen_cnt.size() * sizeof(int)), "m pc");
+    ck(cudaMalloc(&d_pen_n, h_pen_n.size() * sizeof(int)), "m pn");
+    ck(cudaMalloc(&d_pen_par, h_pen_par.size() * sizeof(float)), "m pp");
+    ck(cudaMalloc(&d_out_v, (size_t) T * INK_TOPK_N * sizeof(float)), "m ov");
+    ck(cudaMalloc(&d_out_i, (size_t) T * INK_TOPK_N * sizeof(int)), "m oi");
+
+    ck(cudaMemcpy(d_logits, h_logits.data(), h_logits.size() * sizeof(float), cudaMemcpyHostToDevice), "c l");
+    ck(cudaMemcpy(d_pen_tok, h_pen_tok.data(), h_pen_tok.size() * sizeof(int), cudaMemcpyHostToDevice), "c pt");
+    ck(cudaMemcpy(d_pen_cnt, h_pen_cnt.data(), h_pen_cnt.size() * sizeof(int), cudaMemcpyHostToDevice), "c pc");
+    ck(cudaMemcpy(d_pen_n, h_pen_n.data(), h_pen_n.size() * sizeof(int), cudaMemcpyHostToDevice), "c pn");
+    ck(cudaMemcpy(d_pen_par, h_pen_par.data(), h_pen_par.size() * sizeof(float), cudaMemcpyHostToDevice), "c pp");
+
+    topk_rows_penalized(d_logits, T, n_vocab_card, vocab0, n_vocab_unpad,
+                        d_pen_tok, d_pen_cnt, d_pen_n, pen_stride, d_pen_par,
+                        d_out_v, d_out_i, st);
+    ck(cudaStreamSynchronize(st), "topk sync");
+
+    std::vector<float> got_v((size_t) T * INK_TOPK_N);
+    std::vector<int> got_i((size_t) T * INK_TOPK_N);
+    ck(cudaMemcpy(got_v.data(), d_out_v, got_v.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h ov");
+    ck(cudaMemcpy(got_i.data(), d_out_i, got_i.size() * sizeof(int), cudaMemcpyDeviceToHost), "d2h oi");
+
+    for (int r = 0; r < T; ++r) {
+        std::vector<Cand> ref_c;
+        ref_c.reserve(n_valid);
+        for (int j = 0; j < n_valid; ++j) ref_c.push_back({ref_logits[(size_t) r * n_vocab_card + j], vocab0 + j});
+        std::sort(ref_c.begin(), ref_c.end(), [](const Cand& a, const Cand& b) {
+            return (a.val != b.val) ? (a.val > b.val) : (a.id < b.id);
+        });
+        int mismatches = 0;
+        double max_dv = 0.0;
+        for (int k = 0; k < INK_TOPK_N; ++k) {
+            if (got_i[r * INK_TOPK_N + k] != ref_c[k].id) ++mismatches;
+            max_dv = std::max(max_dv, std::abs((double) got_v[r * INK_TOPK_N + k] - (double) ref_c[k].val));
+        }
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "row=%d mismatches=%d max_dv=%.2e", r, mismatches, max_dv);
+        report(r == 0 ? "k_topk_rows unpenalized + pad-mask"
+                      : (r == 1 ? "k_topk_rows sparse GPU penalties" : "k_topk_rows wide-tie (>256 tied)"),
+               mismatches == 0 && max_dv < 1e-5, buf);
+    }
+
+    // Verify Leviathan/Chen speculative rejection sampling matches exact target distribution P (chi-sq / L1)
+    {
+        Dist p{{10, 20, 30, 40}, {0.50, 0.25, 0.15, 0.10}};
+        Dist q{{10, 20, 30, 40}, {0.30, 0.40, 0.20, 0.10}};
+        uint64_t srng = 0x123456789abcdefULL;
+        const int N_TRIALS = 200000;
+        int cnt[4] = {0, 0, 0, 0};
+        for (int n = 0; n < N_TRIALS; ++n) {
+            const int dr = draw_dist(q, srng);
+            const auto sr = spec_accept_or_resample(p, q, dr, srng);
+            for (int k = 0; k < 4; ++k) if (p.ids[k] == sr.token) ++cnt[k];
+        }
+        double max_err = 0.0;
+        for (int k = 0; k < 4; ++k) {
+            max_err = std::max(max_err, std::abs((double) cnt[k] / N_TRIALS - p.probs[k]));
+        }
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "N=%d max_prob_err=%.4f", N_TRIALS, max_err);
+        report("Leviathan/Chen speculative sampling exact target distribution", max_err < 0.005, buf);
+    }
+
+    cudaFree(d_logits); cudaFree(d_pen_tok); cudaFree(d_pen_cnt); cudaFree(d_pen_n);
+    cudaFree(d_pen_par); cudaFree(d_out_v); cudaFree(d_out_i);
+    ck(cudaStreamDestroy(st), "destroy topk stream");
+}
+
 }  // namespace
 
 int main() {
@@ -1559,6 +1675,7 @@ int main() {
     test_core_kernels();
     test_attention();
     test_moe();
+    test_topk_and_sampler();
     std::printf("=== SUMMARY: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

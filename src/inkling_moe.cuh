@@ -475,12 +475,15 @@ __device__ __forceinline__ float q4k_group_dot_one(
     const int q8_base = b * 8 + jg * 2;
 
     if constexpr (USE_Q81) {
+        int sl = 0, sh = 0;
         const BlockQ8_1* yb = xq81 + (size_t) t * NB32 + q8_base;
         const int* a0 = reinterpret_cast<const int*>(yb[0].qs);
         const int* a1 = reinterpret_cast<const int*>(yb[1].qs);
         auto step4 = [&](unsigned q, int al, int ah) {
             dl = __dp4a((int) (q & 0x0F0F0F0Fu), al, dl);
             dh = __dp4a((int) ((q >> 4) & 0x0F0F0F0Fu), ah, dh);
+            sl = __dp4a(0x01010101, al, sl);
+            sh = __dp4a(0x01010101, ah, sh);
         };
         step4(q0.x, a0[0], a1[0]);
         step4(q0.y, a0[1], a1[1]);
@@ -492,8 +495,8 @@ __device__ __forceinline__ float q4k_group_dot_one(
         step4(q1.w, a0[7], a1[7]);
         d8l  = __half2float(__ushort_as_half(yb[0].d));
         d8h  = __half2float(__ushort_as_half(yb[1].d));
-        suml = __half2float(__ushort_as_half(yb[0].s));
-        sumh = __half2float(__ushort_as_half(yb[1].s));
+        suml = d8l * (float) sl;
+        sumh = d8h * (float) sh;
     } else {
         int sl = 0, sh = 0;
         const int8_t* xqt = xq + (size_t) t * N_EMB + b * 256 + jg * 64;

@@ -1088,19 +1088,6 @@ void launch_target_lm_head(const DW& lm_head, int n_vocab_unpad_card,
     }
 }
 
-inline uint64_t splitmix64_next(uint64_t& state) {
-    uint64_t z = (state += 0x9e3779b97f4a7c15ULL);
-    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-    return z ^ (z >> 31);
-}
-
-inline float uniform_f32(uint64_t& state) {
-    // 53-bit uniform in [0, 1), clamped below 1.0f
-    const double u = (double) (splitmix64_next(state) >> 11) * (1.0 / 9007199254740992.0);
-    return std::min((float) u, std::nextafter(1.0f, 0.0f));
-}
-
 }  // namespace
 
 // ============================================================================
@@ -1308,6 +1295,8 @@ void DSpark::init_state(std::vector<DSparkState>& states, int max_ctx) const {
         st.best_idx    = reinterpret_cast<int*>(state_alloc(st, sizeof(int)));
         st.topk_vals   = reinterpret_cast<float*>(state_alloc(st, 64 * sizeof(float)));
         st.topk_ids    = reinterpret_cast<int*>(state_alloc(st, 64 * sizeof(int)));
+        st.pen_tok     = reinterpret_cast<int*>(state_alloc(st, (size_t) INK_PEN_MAX_UNIQUE * sizeof(int)));
+        st.pen_cnt     = reinterpret_cast<int*>(state_alloc(st, (size_t) INK_PEN_MAX_UNIQUE * sizeof(int)));
         st.ring_tag    = reinterpret_cast<unsigned*>(state_alloc(st, sizeof(unsigned)));
         ck(cudaMemset(st.ring_tag, 0, sizeof(unsigned)), "memset ring_tag");
     }
@@ -1387,15 +1376,48 @@ void DSpark::inject(const InklingModel& target, std::vector<DSparkState>& states
     }
 }
 
+// Sparse GPU penalty pass on DSpark per-card logits slice before argmax / top-64.
+static __global__ void __launch_bounds__(256) k_ds_apply_pen(
+    float* __restrict__ logits, int n_vocab, int vocab0,
+    const int* __restrict__ pen_tok, const int* __restrict__ pen_cnt, int n_pen,
+    float repeat, float freq, float present) {
+    const int i = blockIdx.x * 256 + threadIdx.x;
+    if (i >= n_pen) return;
+    const int loc = pen_tok[i] - vocab0;
+    const int cnt = pen_cnt[i];
+    if (loc < 0 || loc >= n_vocab || cnt <= 0) return;
+    float l = logits[loc];
+    l = (l <= 0.0f) ? (l * repeat) : (l / repeat);
+    logits[loc] = l - (float) cnt * freq - present;
+}
+
 void DSpark::draft(const InklingModel& target, std::vector<DSparkState>& states,
                    const std::vector<cudaStream_t>& streams, int pos0, int anchor_tok,
                    int block_size, std::vector<int>& out_drafts,
                    float temp, uint64_t* rng_state) const {
+    SamplingParams sp;
+    sp.temp = temp;
+    sp.top_p = 1.0f;
+    sp.top_k = 64;
+    std::vector<Dist> unused_q;
+    draft_dist(target, states, streams, pos0, anchor_tok, block_size, sp, nullptr,
+               out_drafts, unused_q, rng_state);
+}
+
+void DSpark::draft_dist(const InklingModel& target, std::vector<DSparkState>& states,
+                        const std::vector<cudaStream_t>& streams, int pos0, int anchor_tok,
+                        int block_size, const SamplingParams& sp, const PenaltyRow* pen_opt,
+                        std::vector<int>& out_drafts, std::vector<Dist>& out_q_dists,
+                        uint64_t* rng_state) const {
     out_drafts.clear();
+    out_q_dists.clear();
     const int B = std::min(block_size, std::min(block_size_, DS_BLK_MAX));
     if (B < 2) return;
 
     const bool use_ring_f32 = env_flag("INK_RING_F32", false);
+    const int n_pen = (pen_opt != nullptr)
+        ? std::min((int) pen_opt->tokens.size(), INK_PEN_MAX_UNIQUE)
+        : 0;
 
     // 1. Build anchor embedding using raw target token_embd + DSpark token_embd_norm.
     float anchor_emb[N_EMB];
@@ -1436,6 +1458,12 @@ void DSpark::draft(const InklingModel& target, std::vector<DSparkState>& states,
         ck(cudaMemcpyAsync(st.hidden + N_EMB, dc.mask_embd,
                            (size_t) (B - 1) * N_EMB * sizeof(float), cudaMemcpyDeviceToDevice, s),
            "draft copy mask_embd");
+        if (n_pen > 0) {
+            ck(cudaMemcpyAsync(st.pen_tok, pen_opt->tokens.data(), (size_t) n_pen * sizeof(int),
+                               cudaMemcpyHostToDevice, s), "draft upload pen_tok");
+            ck(cudaMemcpyAsync(st.pen_cnt, pen_opt->counts.data(), (size_t) n_pen * sizeof(int),
+                               cudaMemcpyHostToDevice, s), "draft upload pen_cnt");
+        }
     }
 
     // 2. Run 3 transformer layers (interleaved across cards so ring_allreduce sees zero launch skew).
@@ -1524,6 +1552,7 @@ void DSpark::draft(const InklingModel& target, std::vector<DSparkState>& states,
     uint64_t local_rng = rng_state ? *rng_state : 0x9e3779b97f4a7c15ULL;
     float w1_host[DS_RANK];
     out_drafts.reserve((size_t) n_pred);
+    out_q_dists.reserve((size_t) n_pred);
 
     for (int i = 1; i < B; ++i) {
         lookup_w1_host(prev, w1_host);
@@ -1551,7 +1580,13 @@ void DSpark::draft(const InklingModel& target, std::vector<DSparkState>& states,
             k_ds_markov_w2_softcap<<<(dc.n_vocab + 31) / 32, 256, 0, s>>>(
                 dc.markov_w2.q8s, dc.markov_w2_b, st.xq, st.xd, col_i, dc.n_vocab, softcap_);
 
-            if (temp <= 0.0f) {
+            if (n_pen > 0) {
+                k_ds_apply_pen<<<(n_pen + 255) / 256, 256, 0, s>>>(
+                    col_i, dc.n_vocab, dc.vocab0, st.pen_tok, st.pen_cnt, n_pen,
+                    pen_opt->repeat, pen_opt->freq, pen_opt->present);
+            }
+
+            if (sp.temp <= 0.0f) {
                 k_ds_argmax<<<1, 256, 0, s>>>(col_i, dc.n_vocab, st.best_val, st.best_idx);
             } else {
                 k_ds_top64<<<1, 256, 0, s>>>(col_i, dc.n_vocab, dc.vocab0, st.topk_vals, st.topk_ids);
@@ -1559,7 +1594,8 @@ void DSpark::draft(const InklingModel& target, std::vector<DSparkState>& states,
         }
 
         int next_tok = 0;
-        if (temp <= 0.0f) {
+        Dist q_i;
+        if (sp.temp <= 0.0f) {
             float global_best_v = -std::numeric_limits<float>::infinity();
             int global_best_id = 0;
             for (int c = 0; c < NCARD; ++c) {
@@ -1581,10 +1617,6 @@ void DSpark::draft(const InklingModel& target, std::vector<DSparkState>& states,
             }
             next_tok = global_best_id;
         } else {
-            struct Cand {
-                float v;
-                int id;
-            };
             std::vector<Cand> cands;
             cands.reserve((size_t) NCARD * 64);
             float h_vals[64];
@@ -1599,40 +1631,21 @@ void DSpark::draft(const InklingModel& target, std::vector<DSparkState>& states,
                    "top64 ids D2H");
                 ck(cudaStreamSynchronize(streams[c]), "top64 sync");
                 for (int k = 0; k < 64; ++k) {
-                    if (std::isfinite(h_vals[k])) {
+                    if (std::isfinite(h_vals[k]) && h_ids[k] >= 0 && h_ids[k] < N_VOCAB_UNPAD) {
                         cands.push_back({h_vals[k], h_ids[k]});
                     }
                 }
             }
             std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
-                return (a.v != b.v) ? (a.v > b.v) : (a.id < b.id);
+                return (a.val != b.val) ? (a.val > b.val) : (a.id < b.id);
             });
             if (cands.size() > 64) cands.resize(64);
-            if (cands.empty()) {
-                next_tok = 0;
-            } else {
-                const float inv_t = 1.0f / temp;
-                const float m = cands[0].v * inv_t;
-                double sum_p = 0.0;
-                double probs[64];
-                for (size_t k = 0; k < cands.size(); ++k) {
-                    probs[k] = std::exp((double) (cands[k].v * inv_t - m));
-                    sum_p += probs[k];
-                }
-                const double u = (double) uniform_f32(local_rng) * sum_p;
-                double acc = 0.0;
-                next_tok = cands.back().id;
-                for (size_t k = 0; k < cands.size(); ++k) {
-                    acc += probs[k];
-                    if (acc >= u) {
-                        next_tok = cands[k].id;
-                        break;
-                    }
-                }
-            }
+            q_i = make_dist(cands, sp);
+            next_tok = draw_dist(q_i, local_rng);
         }
 
         out_drafts.push_back(next_tok);
+        out_q_dists.push_back(std::move(q_i));
         prev = next_tok;
     }
 

@@ -220,20 +220,66 @@ int main() {
                 auto stops = json_int_array(line, "stop_tokens");
                 if (stops.empty()) stops.push_back(model->hp().eos_token_id);
 
-                ink::SamplingParams sp;
-                sp.temp             = (float) json_num(line, "temp", 0.0);
-                sp.top_p            = (float) json_num(line, "top_p", 0.95);
-                sp.top_k            = (int)   json_num(line, "top_k", 50);
-                sp.min_p            = (float) json_num(line, "min_p", 0.0);
-                sp.repeat_penalty   = (float) json_num(line, "repeat_penalty", 1.0);
-                sp.presence_penalty = (float) json_num(line, "presence_penalty", 0.0);
-                sp.frequency_penalty= (float) json_num(line, "frequency_penalty", 0.0);
-                sp.penalty_last_n   = (int)   json_num(line, "penalty_last_n", 64);
-                sp.seed             = (uint64_t) json_num(line, "seed", 0);
-                uint64_t rng = sp.seed ? sp.seed : 0x9e3779b97f4a7c15ULL;
+                ink::SamplingParams base_sp;
+                base_sp.temp             = (float) json_num(line, "temp", 0.0);
+                const float think_temp   = (float) json_num(line, "think_temp", base_sp.temp);
+                const float ans_temp     = (float) json_num(line, "ans_temp", base_sp.temp);
+                base_sp.top_p            = (float) json_num(line, "top_p", 0.95);
+                base_sp.top_k            = (int)   json_num(line, "top_k", 0);
+                base_sp.min_p            = (float) json_num(line, "min_p", 0.0);
+                base_sp.repeat_penalty   = (float) json_num(line, "repeat_penalty", 1.0);
+                base_sp.presence_penalty = (float) json_num(line, "presence_penalty", 0.0);
+                base_sp.frequency_penalty= (float) json_num(line, "frequency_penalty", 0.0);
+                base_sp.penalty_last_n   = (int)   json_num(line, "penalty_last_n", 64);
+                base_sp.seed             = (uint64_t) json_num(line, "seed", 0);
+                uint64_t rng = base_sp.seed ? base_sp.seed : 0x9e3779b97f4a7c15ULL;
+
+                int thinking_budget = (int) json_num(line, "thinking_budget_tokens", 0);
+                if (thinking_budget <= 0) {
+                    thinking_budget = (int) json_num(line, "reasoning_budget_tokens", 0);
+                }
+                const int default_reserve = (max_tokens >= 4096) ? std::min(4096, max_tokens / 4) : 0;
+                const int answer_reserve  = std::max(0, (int) json_num(line, "answer_reserve_tokens", default_reserve));
+                const int repeat_stop     = std::max(0, (int) json_num(line, "repeat_stop_tokens", 256));
+                const bool close_retry    = json_bool(line, "reasoning_close_retry", true);
+                const bool penalize       = ink::has_penalties(base_sp);
 
                 auto is_stop = [&](int tok) {
                     return std::find(stops.begin(), stops.end(), tok) != stops.end();
+                };
+
+                // Phase state: track Inkling-2 <|content_thinking|> (200008) vs <|content_text|> (200004)
+                bool in_think = false;
+                bool saw_text_channel = false;
+                bool closed_once = false;
+                int think_tokens = 0;
+                int rep_tok = -1;
+                int rep_run = 0;
+                for (size_t i = prompt.size(); i-- > 0;) {
+                    if (prompt[i] == ink::TOK_CONTENT_THINK) { in_think = true; break; }
+                    if (prompt[i] == ink::TOK_CONTENT_TEXT)  { saw_text_channel = true; break; }
+                    if (prompt[i] == ink::TOK_END_MESSAGE)   { break; }
+                }
+
+                auto active_sp = [&](bool th) {
+                    ink::SamplingParams r = base_sp;
+                    r.temp = th ? think_temp : ans_temp;
+                    return r;
+                };
+
+                auto update_phase = [&](int tok) {
+                    if (tok == ink::TOK_CONTENT_THINK) {
+                        in_think = true;
+                    } else if (tok == ink::TOK_END_MESSAGE) {
+                        in_think = false;
+                    } else if (tok == ink::TOK_CONTENT_TEXT) {
+                        in_think = false;
+                        saw_text_channel = true;
+                    } else if (in_think) {
+                        ++think_tokens;
+                    }
+                    if (tok == rep_tok) ++rep_run;
+                    else { rep_tok = tok; rep_run = 1; }
                 };
 
                 engine->reset();
@@ -246,7 +292,7 @@ int main() {
                 }
                 const int first_pos = engine->pos();
                 engine->verify({last_tok});
-                const int tok0 = engine->sample_row(0, sp, history, rng);
+                const int tok0 = engine->sample_row(0, active_sp(in_think), history, rng);
                 engine->commit(1);
                 if (use_dspark) engine->dspark_inject(1, first_pos);
                 const auto t_pp1 = std::chrono::steady_clock::now();
@@ -259,6 +305,7 @@ int main() {
                 auto emit_tok = [&](int tok, bool drafted) {
                     ++gen_count;
                     history.push_back(tok);
+                    update_phase(tok);
                     const double elapsed = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - t_tg0).count();
                     std::ostringstream oss;
@@ -268,30 +315,83 @@ int main() {
                     emit_line(oss.str());
                 };
 
+                auto should_close_think = [&]() {
+                    if (!in_think || closed_once) return false;
+                    if (engine->pos() + 8 >= engine->max_ctx()) return false;
+                    if (gen_count + 4 >= max_tokens) return false;
+                    if (thinking_budget > 0 && think_tokens >= thinking_budget) return true;
+                    if (answer_reserve > 0 && (max_tokens - gen_count) <= answer_reserve) return true;
+                    if (repeat_stop > 0 && rep_run >= repeat_stop) return true;
+                    return false;
+                };
+
+                // Gracefully close <|content_thinking|> -> <|end_message|><|message_model|><|content_text|>
                 int cur_tok = tok0;
+                auto force_close_think = [&](bool cur_tok_committed) {
+                    const int p_now = engine->pos();
+                    std::vector<int> close_win;
+                    if (!cur_tok_committed) close_win.push_back(cur_tok);
+                    close_win.push_back(ink::TOK_END_MESSAGE);
+                    close_win.push_back(ink::TOK_MESSAGE_MODEL);
+                    engine->verify(close_win);
+                    engine->commit((int) close_win.size());
+                    if (use_dspark) engine->dspark_inject((int) close_win.size(), p_now);
+
+                    emit_tok(ink::TOK_END_MESSAGE, false);
+                    emit_tok(ink::TOK_MESSAGE_MODEL, false);
+                    emit_tok(ink::TOK_CONTENT_TEXT, false);
+                    cur_tok = ink::TOK_CONTENT_TEXT;
+                    in_think = false;
+                    saw_text_channel = true;
+                    closed_once = true;
+                    rep_run = 0;
+                };
+
                 emit_tok(cur_tok, false);
 
                 while (gen_count < max_tokens && !is_stop(cur_tok) && engine->pos() + 2 < engine->max_ctx()) {
+                    if (should_close_think()) {
+                        force_close_think(/*cur_tok_committed=*/false);
+                        continue;
+                    }
+
+                    const auto cur_sp = active_sp(in_think);
                     if (!use_dspark) {
                         engine->verify({cur_tok});
-                        const int nxt = engine->sample_row(0, sp, history, rng);
+                        const int nxt = engine->sample_row(0, cur_sp, history, rng);
                         engine->commit(1);
+                        if (nxt == ink::TOK_EOS && in_think && !saw_text_channel && !closed_once &&
+                            close_retry && gen_count + 32 < max_tokens && engine->pos() + 8 < engine->max_ctx()) {
+                            force_close_think(/*cur_tok_committed=*/true);
+                            continue;
+                        }
                         cur_tok = nxt;
                         emit_tok(cur_tok, false);
                     } else {
                         ++rounds;
-                        std::vector<int> drafts;
                         const int p0 = engine->pos();
                         const int max_blk = std::min(blk, std::min(8, engine->max_ctx() - p0 - 1));
                         if (max_blk < 2) {
                             engine->verify({cur_tok});
-                            const int nxt = engine->sample_row(0, sp, history, rng);
+                            const int nxt = engine->sample_row(0, cur_sp, history, rng);
                             engine->commit(1);
+                            if (use_dspark) engine->dspark_inject(1, p0);
                             cur_tok = nxt;
                             emit_tok(cur_tok, false);
                             continue;
                         }
-                        engine->dspark_draft(p0, cur_tok, max_blk, drafts, sp.temp, &rng);
+
+                        std::vector<int> drafts;
+                        std::vector<ink::Dist> q_dists;
+                        ink::PenaltyRow draft_pen;
+                        const ink::PenaltyRow* draft_pen_ptr = nullptr;
+                        if (penalize) {
+                            draft_pen = ink::build_penalty_row(history, cur_sp, ink::N_VOCAB_UNPAD);
+                            draft_pen_ptr = &draft_pen;
+                        }
+                        engine->dspark_draft_dist(p0, cur_tok, max_blk, cur_sp, draft_pen_ptr,
+                                                  drafts, q_dists, &rng);
+
                         std::vector<int> win;
                         win.reserve(1 + drafts.size());
                         win.push_back(cur_tok);
@@ -299,37 +399,92 @@ int main() {
                         draft_proposed += (long long) drafts.size();
 
                         const auto greedy = engine->verify(win);
+                        const int T = (int) win.size();
+
+                        // Use zero-copy device argmax fast path ONLY when both phases are greedy & unpenalized
+                        // (or current phase is greedy & unpenalized and cannot flip to a stochastic phase in-window).
+                        const bool need_topk = penalize || think_temp > 0.0f || ans_temp > 0.0f;
+                        std::vector<std::vector<ink::Cand>> top_cands;
+                        if (need_topk) {
+                            std::vector<ink::PenaltyRow> pens;
+                            if (penalize) {
+                                pens.reserve((size_t) T);
+                                for (int r = 0; r < T; ++r) {
+                                    pens.push_back(ink::build_penalty_row(
+                                        history, base_sp, ink::N_VOCAB_UNPAD,
+                                        r, (r > 0) ? drafts.data() : nullptr));
+                                }
+                            }
+                            top_cands = engine->top_tokens(T, pens);
+                        }
+
                         int accepted = 0;
                         int bonus_tok = -1;
+                        bool premature_eos = false;
+                        bool broke_early_for_close = false;
+
                         for (size_t i = 0; i < drafts.size(); ++i) {
-                            const int target_tok = (sp.temp <= 0.0f && sp.repeat_penalty == 1.0f &&
-                                                    sp.presence_penalty == 0.0f && sp.frequency_penalty == 0.0f)
-                                                   ? greedy[i]
-                                                   : engine->sample_row((int) i, sp, history, rng);
-                            if (target_tok == drafts[i]) {
+                            bool acc_i = false;
+                            int tok_i = -1;
+                            if (!need_topk) {
+                                tok_i = greedy[i];
+                                acc_i = (tok_i == drafts[i]);
+                            } else {
+                                const auto row_sp = active_sp(in_think);
+                                const ink::Dist p = ink::make_dist(top_cands[i], row_sp);
+                                const auto sr = ink::spec_accept_or_resample(p, q_dists[i], drafts[i], rng);
+                                acc_i = sr.accepted;
+                                tok_i = sr.token;
+                            }
+
+                            if (acc_i) {
+                                if (tok_i == ink::TOK_EOS && in_think && !saw_text_channel && !closed_once &&
+                                    close_retry && gen_count + 32 < max_tokens && engine->pos() + 8 < engine->max_ctx()) {
+                                    premature_eos = true;
+                                    break;
+                                }
                                 ++accepted;
                                 ++draft_accepted;
-                                cur_tok = target_tok;
+                                cur_tok = tok_i;
                                 emit_tok(cur_tok, true);
                                 if (gen_count >= max_tokens || is_stop(cur_tok)) break;
+                                if (should_close_think()) {
+                                    broke_early_for_close = true;
+                                    break;
+                                }
                             } else {
-                                bonus_tok = target_tok;
+                                bonus_tok = tok_i;
                                 break;
                             }
                         }
-                        if (bonus_tok < 0 && gen_count < max_tokens && !is_stop(cur_tok)) {
-                            // All drafts accepted -> also take bonus token from final row!
-                            bonus_tok = (sp.temp <= 0.0f && sp.repeat_penalty == 1.0f &&
-                                         sp.presence_penalty == 0.0f && sp.frequency_penalty == 0.0f)
-                                        ? greedy[drafts.size()]
-                                        : engine->sample_row((int) drafts.size(), sp, history, rng);
+
+                        if (!premature_eos && !broke_early_for_close && bonus_tok < 0 &&
+                            gen_count < max_tokens && !is_stop(cur_tok)) {
+                            if (!need_topk) {
+                                bonus_tok = greedy[drafts.size()];
+                            } else {
+                                const auto row_sp = active_sp(in_think);
+                                const ink::Dist p = ink::make_dist(top_cands[drafts.size()], row_sp);
+                                bonus_tok = ink::draw_dist(p, rng);
+                            }
                         }
+
                         const int keep = accepted + 1;
                         engine->commit(keep);
                         engine->dspark_inject(keep, p0);
-                        if (bonus_tok >= 0 && gen_count < max_tokens && !is_stop(cur_tok)) {
-                            cur_tok = bonus_tok;
-                            emit_tok(cur_tok, false);
+
+                        if (premature_eos) {
+                            force_close_think(/*cur_tok_committed=*/true);
+                        } else if (broke_early_for_close) {
+                            force_close_think(/*cur_tok_committed=*/true);
+                        } else if (bonus_tok >= 0 && gen_count < max_tokens && !is_stop(cur_tok)) {
+                            if (bonus_tok == ink::TOK_EOS && in_think && !saw_text_channel && !closed_once &&
+                                close_retry && gen_count + 32 < max_tokens && engine->pos() + 8 < engine->max_ctx()) {
+                                force_close_think(/*cur_tok_committed=*/true);
+                            } else {
+                                cur_tok = bonus_tok;
+                                emit_tok(cur_tok, false);
+                            }
                         }
                     }
                 }

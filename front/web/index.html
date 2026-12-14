@@ -192,8 +192,8 @@
         <option value="none">none (0.0 · Instant)</option>
         <option value="minimal">minimal (0.1)</option>
         <option value="low">low (0.2)</option>
-        <option value="medium">medium (0.7)</option>
-        <option value="high" selected>high (0.9 · Default)</option>
+        <option value="medium" selected>medium (0.7 · Recommended)</option>
+        <option value="high">high (0.9)</option>
         <option value="xhigh">xhigh (0.99)</option>
         <option value="max">max (0.99)</option>
       </select>
@@ -342,7 +342,7 @@
           <h3>3. Sampling &amp; Decoding</h3>
           <div class="field-row"><label>Temp / Think / Answer</label>
             <div class="field-inline">
-              T <input class="ctrl-input" id="s-temp" type="number" step="0.05" min="0" max="2" value="0.6" style="width:64px">
+              T <input class="ctrl-input" id="s-temp" type="number" step="0.05" min="0" max="2" value="0.0" style="width:64px">
               Think <input class="ctrl-input" id="s-ttemp" type="number" step="0.05" min="0" max="2" value="0.6" style="width:64px">
               Ans <input class="ctrl-input" id="s-atemp" type="number" step="0.05" min="0" max="2" value="0.0" style="width:64px">
             </div>
@@ -350,7 +350,7 @@
           <div class="field-row"><label>Top-P / Top-K / Min-P</label>
             <div class="field-inline">
               P <input class="ctrl-input" id="s-topp" type="number" step="0.01" min="0" max="1" value="0.95" style="width:64px">
-              K <input class="ctrl-input" id="s-topk" type="number" min="0" max="500" value="50" style="width:64px">
+              K <input class="ctrl-input" id="s-topk" type="number" min="0" max="500" value="0" style="width:64px">
               MinP <input class="ctrl-input" id="s-minp" type="number" step="0.01" min="0" max="1" value="0.0" style="width:64px">
             </div>
           </div>
@@ -363,9 +363,9 @@
           </div>
           <div class="field-row"><label>Last-N / Max Out / Think</label>
             <div class="field-inline">
-              LastN <input class="ctrl-input" id="s-lastn" type="number" min="0" max="8192" value="64" style="width:68px">
-              MaxTok <input class="ctrl-input" id="s-maxtok" type="number" min="16" max="131072" value="4096" style="width:78px">
-              ThinkB <input class="ctrl-input" id="s-tbudget" type="number" min="0" max="131072" value="16384" style="width:78px">
+              LastN <input class="ctrl-input" id="s-lastn" type="number" min="0" max="8192" value="4096" style="width:68px">
+              MaxTok <input class="ctrl-input" id="s-maxtok" type="number" min="16" max="131072" value="32768" style="width:78px">
+              ThinkB <input class="ctrl-input" id="s-tbudget" type="number" min="0" max="131072" value="24576" style="width:78px">
             </div>
           </div>
           <div class="field-row"><label>Seed / Stop Seqs</label>
@@ -587,20 +587,20 @@ function collectSettings() {
     port: parseInt($('s-port').value, 10) || 8098,
     api_key: $('s-apikey').value,
     sampling: {
-      temperature: parseFloat($('s-temp').value) || 0.6,
-      think_temperature: parseFloat($('s-ttemp').value) || 0.6,
-      answer_temperature: parseFloat($('s-atemp').value) || 0.0,
-      top_p: parseFloat($('s-topp').value) || 0.95,
-      top_k: parseInt($('s-topk').value, 10) || 50,
-      min_p: parseFloat($('s-minp').value) || 0.0,
-      repeat_penalty: parseFloat($('s-rep').value) || 1.0,
-      presence_penalty: parseFloat($('s-pres').value) || 0.0,
-      frequency_penalty: parseFloat($('s-freq').value) || 0.0,
-      penalty_last_n: parseInt($('s-lastn').value, 10) || 64,
-      seed: parseInt($('s-seed').value, 10) || 0,
+      temperature: Number.isFinite(parseFloat($('s-temp').value)) ? parseFloat($('s-temp').value) : 0.0,
+      think_temperature: Number.isFinite(parseFloat($('s-ttemp').value)) ? parseFloat($('s-ttemp').value) : 0.6,
+      answer_temperature: Number.isFinite(parseFloat($('s-atemp').value)) ? parseFloat($('s-atemp').value) : 0.0,
+      top_p: Number.isFinite(parseFloat($('s-topp').value)) ? parseFloat($('s-topp').value) : 0.95,
+      top_k: Number.isFinite(parseInt($('s-topk').value, 10)) ? parseInt($('s-topk').value, 10) : 0,
+      min_p: Number.isFinite(parseFloat($('s-minp').value)) ? parseFloat($('s-minp').value) : 0.0,
+      repeat_penalty: Number.isFinite(parseFloat($('s-rep').value)) ? parseFloat($('s-rep').value) : 1.0,
+      presence_penalty: Number.isFinite(parseFloat($('s-pres').value)) ? parseFloat($('s-pres').value) : 0.0,
+      frequency_penalty: Number.isFinite(parseFloat($('s-freq').value)) ? parseFloat($('s-freq').value) : 0.0,
+      penalty_last_n: Number.isFinite(parseInt($('s-lastn').value, 10)) ? parseInt($('s-lastn').value, 10) : 4096,
+      seed: Number.isFinite(parseInt($('s-seed').value, 10)) ? parseInt($('s-seed').value, 10) : 0,
     },
-    max_tokens: parseInt($('s-maxtok').value, 10) || 4096,
-    thinking_budget_tokens: parseInt($('s-tbudget').value, 10) || 16384,
+    max_tokens: parseInt($('s-maxtok').value, 10) || 32768,
+    thinking_budget_tokens: Number.isFinite(parseInt($('s-tbudget').value, 10)) ? parseInt($('s-tbudget').value, 10) : 24576,
     stop_seqs: $('s-stop').value.split(',').map(s => s.trim()).filter(Boolean),
     tool_calling: $('s-tools').checked,
     structured_json: $('s-json').checked,

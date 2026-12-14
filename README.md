@@ -102,22 +102,54 @@ Real physical `cudaMalloc` VRAM balloons (`results/z420_eval_2gpu_and_balloons.j
 
 ### 4. End-to-End Live OpenAI `:8098` `coding_eval_v1` (`N=20` Execution-Verified Suite)
 
-Greedy (`temp=0.0, presence_penalty=0.0, --no-thinking, max_tokens=2048`), live HTTP SSE through `front/server.py` -> `bin/sfnx-inkling`:
+#### 4a. High-Accuracy CoT 1-Shot & Execution-Verified `<= 2` Self-Repair *(Recommended Production Recipe)*
+
+Powered by Pure-Pascal `sm_61` **GPU Top-128 + sparse penalties (`k_topk_rows`: `30` regs, `0 B` spills)**, **exact Leviathan/Chen stochastic `DSpark` rejection sampling**, **phase-aware split temperature (`T_think=0.6` inside `<|content_thinking|>` -> `T_ans=0.0` greedy inside `<|content_text|>`)**, **graceful thinking-budget closer (`24,576` tok -> `[200010, 200001, 200004]`)**, and **`presence_penalty=0.0` / `DRY=0.0`** (preventing identifier drift across thinking -> code). Retries (`<=2`) use zero-hint local execution feedback (real traceback / assertion / `g++ -O2 -std=c++17` error) with `retry_think_T=0.9` and incremented seeds (`42, 43, 44`):
+
+| Quantization (`+ DSpark`, `2× P6000`) | Size / Target GPUs | **`pass@1` (1-Shot)** | 1-Shot Tracks (`PyAlgo/PySys/C++17`) | **`repair <= 1`** | **`repair <= 2`** | Med `pp` / **Med `tg` (Peak)** | Thermal / `EDAC CE` |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`P6000-Optimum`** *(Best 1-Shot)* | `19.62 GiB` (`2×/1× P6000/P40`) | **`20/20 (100.0%)`** | `10/10 · 5/5 · 5/5` | **`20/20 (100%)`** | **`20/20 (100%)`** | `285.8` / **`66.2`** (`88.4`) | `75°C` / `0` |
+| **`GP104-Q4_1`** *(Best `2× 1080 Ti`)* | **`14.98 GiB`** (`2× 1080 Ti`, `4× 8GB`) | **`18/20 (90.0%)`** | `9/10 · 4/5 · 5/5` | **`20/20 (100%)`** | **`20/20 (100%)`** | **`365.9`** / **`77.3`** (**`110.1`**) | `75°C` / `0` |
+| **`Pure Q8_0`** *(100% Lossless `Q8`)* | `25.91 GiB` (`2× P6000`, `2× P5000`) | **`17/20 (85.0%)`** | `9/10 · 5/5 · 3/5` | **`20/20 (100%)`** | **`20/20 (100%)`** | `289.1` / **`64.7`** (`85.1`) | `74–75°C` / `0` |
+| *Control: `P6000-Optimum` (`pen=0.5`)* | *Ablation (`presence_penalty=0.5`)* | *`16/20 (80.0%)`* | *`9/10 · 4/5 · 3/5`* | — | — | *`287.1` / `62.5` (`83.2`)* | *`75°C` / `0`* |
+
+> **Why `presence_penalty = 0.0` Matters:** Applying `presence_penalty = 0.5` across `<|content_thinking|>` + `<|content_text|>` penalized C++/Python struct and variable identifiers already mentioned during chain-of-thought (`16/20`). Setting `presence_penalty = 0.0` (with `DRY = 0.0`) flipped `P14`, `P17`, and `P20` cleanly to `PASS` and drove `P6000-Optimum` to **`20/20 (100.0%)` 1-shot**, `GP104-Q4_1` (`14.98 GiB`, `2× 1080 Ti`) to **`18/20 (90.0%)` 1-shot / `20/20 (100.0%)` @ `<=1` repair at `77.3 tok/s` (`110.1 tok/s` peak)**, and `Pure Q8_0` to **`17/20 (85.0%)` 1-shot / `20/20 (100.0%)` @ `<=1` repair** — with zero problems ever needing retry #2!
+
+```bash
+# Reproduce strict 1-shot coding_eval_v1 (N=20)
+python3 bench/coding_eval_v1.py --self-test
+python3 bench/coding_eval_v1.py \
+  --base-url http://127.0.0.1:8098/v1 --model-label inkling2-opt \
+  --engine sfnx --engine-bin bin/sfnx-inkling \
+  --reasoning-effort medium --think-temperature 0.6 --temperature 0.0 \
+  --top-p 0.95 --top-k 0 --presence-penalty 0.0 --penalty-last-n 4096 \
+  --thinking-budget 24576 --max-tokens 32768 --out-json results/out_1shot.json
+
+# Reproduce execution-verified <=2 self-repair (pass@1, repair<=1, repair<=2)
+python3 bench/coding_eval_v1_repair.py \
+  --base-url http://127.0.0.1:8098/v1 --model-label inkling2-q4_1-repair2 \
+  --reasoning-effort medium --think-temperature 0.6 --retry-think-temperature 0.9 \
+  --temperature 0.0 --top-p 0.95 --top-k 0 --presence-penalty 0.0 \
+  --thinking-budget 24576 --max-tokens 32768 --max-retries 2 \
+  --out-json results/out_repair2.json
+```
+
+#### 4b. Instant `--no-thinking` Baseline (`max_tokens=2048`, Greedy, Speed Reference)
 
 | Quantization (`+ DSpark` on `2× P6000`) | Pass Rate (`N=20`) | Tracks (`PyAlgo / PySys / C++17`) | Med Prefill (tok/s) | **Med Decode (tok/s)** | **Peak Decode** | Thermal / `EDAC CE` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`GP104-Q4_1`** (`14.98 GiB`) *(Recommended)* | **`11/20 (55.0%)`** | `5/10` · `3/5` · `3/5` | **`351.08`** | **`99.44`** | **`131.0 tok/s`** | `75–76°C` / `0` |
+| **`GP104-Q4_1`** (`14.98 GiB`) | `11/20 (55.0%)` | `5/10` · `3/5` · `3/5` | **`351.08`** | **`99.44`** | **`131.0 tok/s`** | `75–76°C` / `0` |
 | **`P6000-Optimum`** (`19.62 GiB`) | `10/20 (50.0%)` | `4/10` · `3/5` · `3/5` | `270.37` | **`85.47`** | **`112.9 tok/s`** | `75°C` / `0` |
-| **`Pure Q8_0`** (`25.91 GiB`) | `10/20 (50.0%)` | `3/10` · **`4/5`** · `3/5` | `262.15` | **`82.03`** | **`107.0 tok/s`** | `75°C` / `0` |
+| **`Pure Q8_0`** (`25.91 GiB`) | `10/20 (50.0%)` | `3/10` · `4/5` · `3/5` | `262.15` | **`82.03`** | **`107.0 tok/s`** | `75°C` / `0` |
 | **`GP104-Q4_0`** (`14.52 GiB`) | `7/20 (35.0%)` | `3/10` · `2/5` · `2/5` | `342.63` | **`100.90`** | **`131.8 tok/s`** | `75°C` / `0` |
 
-> **Key Takeaway:** `GP104-Q4_1` (linear 4-bit + per-block `min` offset) outperforms `GP104-Q4_0` by **`+20.0` percentage points** on execution-verified coding (`11/20` vs `7/20`) while keeping **`99.44 tok/s` median (`131.0 tok/s` peak)** end-to-end HTTP speed and fitting 100% in VRAM on `2× 11 GB GTX 1080 Ti`.
+> **Key Takeaway:** `GP104-Q4_1` (linear 4-bit + per-block `min` offset) outperforms `GP104-Q4_0` by **`+20.0` percentage points** on instant coding (`11/20` vs `7/20`) and reaches **`90.0%` 1-shot / `100.0%` @ `<=1` repair** with CoT enabled, while fitting `100%` in VRAM on **`2× 11 GB GTX 1080 Ti`** (`nvdriver`).
 
 ### 5. Static Audit Gates (Both `INK_NCARD=2` and `INK_NCARD=1`)
 
-- **`make sass-check`:** `.target sm_61` ONLY · `mma = 0` · `f16x2/sm70_ops = 0` · `dp4a = 1,908` · `0 B` stack frame / `0` spills · `max_regs <= 64` · `max_smem <= 48 KB`.
+- **`make sass-check`:** `.target sm_61` ONLY · `mma = 0` · `f16x2/sm70_ops = 0` · `dp4a = 1,908` · `0 B` stack frame / `0` spills · `k_topk_rows = 30` regs / `3,148 B` smem · `max_regs <= 64` · `max_smem <= 48 KB`.
 - **`make isa-check`:** `banned_host_isa = 0` (`AVX2/FMA3/BMI2/AVX-512`) across `bin/sfnx-inkling`, `bin/ink_run`, `bin/sfnx-inkling-1gpu`, and `bin/inkling-studio`.
-- **Unit & Integration Tests:** `./bin/unit_tests` (`61/61` 2-GPU, `52/52` 1-GPU), `front/tokenizer_inkling.py --self-test` (`6/6`), `front/server.py --self-test` (`8/8`), `bin/inkling-studio --self-test-live` (`8/8`).
+- **Unit & Integration Tests:** `./bin/unit_tests` (`65/65` 2-GPU incl. bit-exact GPU Top-128 + sparse penalties + wide-tie + Leviathan/Chen exact target distribution, `56/56` 1-GPU), `front/tokenizer_inkling.py --self-test` (`6/6`), `front/server.py --self-test` (`8/8`), `bin/inkling-studio --self-test` (`7/7`), `gui/inkling_studio.py --self-test` (`6/6`), `bench/coding_eval_v1.py --self-test` (`20/20`).
 
 ---
 

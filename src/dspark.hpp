@@ -18,6 +18,7 @@
 
 #include "gguf.hpp"
 #include "model.hpp"
+#include "sampler.hpp"
 
 namespace ink {
 
@@ -109,6 +110,8 @@ struct DSparkState {
     int* best_idx = nullptr;                  // [1] int32
     float* topk_vals = nullptr;               // [64] F32
     int* topk_ids = nullptr;                  // [64] int32
+    int* pen_tok = nullptr;                   // [INK_PEN_MAX_UNIQUE] int32
+    int* pen_cnt = nullptr;                   // [INK_PEN_MAX_UNIQUE] int32
     unsigned* ring_tag = nullptr;             // [1] u32
 
     std::vector<void*> dev_allocs;
@@ -135,6 +138,14 @@ public:
                const std::vector<cudaStream_t>& streams, int pos0, int anchor_tok,
                int block_size, std::vector<int>& out_drafts,
                float temp = 0.0f, uint64_t* rng_state = nullptr) const;
+
+    // Distribution-returning variant for exact Leviathan/Chen stochastic speculative verification
+    // with optional GPU sparse penalties matching target sampler.
+    void draft_dist(const InklingModel& target, std::vector<DSparkState>& states,
+                    const std::vector<cudaStream_t>& streams, int pos0, int anchor_tok,
+                    int block_size, const SamplingParams& sp, const PenaltyRow* pen_opt,
+                    std::vector<int>& out_drafts, std::vector<Dist>& out_q_dists,
+                    uint64_t* rng_state = nullptr) const;
 
     const std::vector<int>& target_layers() const { return target_layers_; }
     int block_size() const { return block_size_; }
