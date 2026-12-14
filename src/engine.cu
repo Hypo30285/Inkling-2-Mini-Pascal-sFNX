@@ -91,6 +91,7 @@ InklingEngine::InklingEngine(InklingModel& model, const EngineOpts& opts)
         // Quantized activation twins
         W.xq   = reinterpret_cast<int8_t*>(wmalloc(W, (size_t) INK_MAXT * xq_dim));
         W.xd   = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * (xq_dim / 32) * sizeof(float)));
+        W.xsum = reinterpret_cast<int*>(wmalloc(W, (size_t) INK_MAXT * (xq_dim / 32) * sizeof(int)));
         W.xq81 = reinterpret_cast<BlockQ8_1*>(wmalloc(W, (size_t) INK_MAXT * (N_EMB / 32) * sizeof(BlockQ8_1)));
 
         // Attention scratch
@@ -117,8 +118,10 @@ InklingEngine::InklingEngine(InklingModel& model, const EngineOpts& opts)
         W.moe_hsum      = reinterpret_cast<int*>(wmalloc(W, (size_t) INK_MAXT * TOP_K * (FF_CARD_MAX / 32) * sizeof(int)));
         W.moe_out       = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * TOP_K * N_EMB * sizeof(float)));
         W.bo_buf        = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * N_EMB * sizeof(float)));
-        W.moe_exp_cnt   = reinterpret_cast<int*>(wmalloc(W, (size_t) N_EXP * sizeof(int)));
-        W.moe_exp_pairs = reinterpret_cast<int*>(wmalloc(W, (size_t) N_EXP * MOE_GRP_STRIDE * sizeof(int)));
+        W.moe_exp_cnt    = reinterpret_cast<int*>(wmalloc(W, (size_t) N_EXP * sizeof(int)));
+        W.moe_exp_pairs  = reinterpret_cast<int*>(wmalloc(W, (size_t) N_EXP * MOE_GRP_STRIDE * sizeof(int)));
+        W.moe_active_exp = reinterpret_cast<int*>(wmalloc(W, (size_t) N_EXP * sizeof(int)));
+        W.moe_n_active   = reinterpret_cast<int*>(wmalloc(W, sizeof(int)));
 
         // LM head & argmax/top-k/penalty scratch
         W.head_logits = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * (size_t) cm.n_vocab * sizeof(float)));
@@ -550,11 +553,12 @@ void InklingEngine::launch_card_window(int c, int T, bool save_snaps, bool captu
             mark_b(pstats_.loop_ctrl_ms);
         }
 
-        // FFN RMSNorm -> F32 (for router) + Split-Q8 (+ BlockQ8_1 if gate_up is Q4_K/Q6_K)
+        // FFN RMSNorm -> F32 (for router) + Split-Q8 (+ exact int32 xsum if gate_up is Q4_K; zero BlockQ8_1!)
         mark_a();
-        const bool need_q81_gu = (L.gate_up_exps.type == T_Q4_K || L.gate_up_exps.type == T_Q6_K);
+        const bool need_xsum_gu = (L.gate_up_exps.type == T_Q4_K);
         rms_norm_quant(W.cur, L.ffn_norm, W.ctrl_tmp, W.xq, W.xd,
-                       need_q81_gu ? W.xq81 : nullptr, T, N_EMB, hp.rms_eps, st);
+                       nullptr, T, N_EMB, hp.rms_eps, st,
+                       need_xsum_gu ? W.xsum : nullptr);
 
         unsigned* rc_layer = W.route_cnt ? (W.route_cnt + (size_t) ip * N_EXP) : nullptr;
         moe_route(L.router, L.exp_probs_b, W.ctrl_tmp, W.router_logits,
@@ -568,11 +572,14 @@ void InklingEngine::launch_card_window(int c, int T, bool save_snaps, bool captu
         // Routed MoE gate_up -> fused SiTU + Split-Q8/sum -> routed down + weighted top-8 sum
         mark_a();
         if (T > 1) {
-            moe_group_pairs(W.top_ids, T, W.moe_exp_cnt, W.moe_exp_pairs, st);
+            moe_group_pairs(W.top_ids, T, W.moe_exp_cnt, W.moe_exp_pairs, st,
+                            W.moe_active_exp, W.moe_n_active);
         }
         moe_gate_up(L.gate_up_exps, W.top_ids, W.xq, W.xd,
-                    need_q81_gu ? W.xq81 : nullptr, W.moe_gu, T, st,
-                    T > 1 ? W.moe_exp_cnt : nullptr, T > 1 ? W.moe_exp_pairs : nullptr);
+                    nullptr, W.moe_gu, T, st,
+                    T > 1 ? W.moe_exp_cnt : nullptr, T > 1 ? W.moe_exp_pairs : nullptr,
+                    T > 1 ? W.moe_active_exp : nullptr, T > 1 ? W.moe_n_active : nullptr,
+                    need_xsum_gu ? W.xsum : nullptr);
         mark_b(pstats_.moe_gu_ms);
 
         mark_a();
@@ -580,7 +587,8 @@ void InklingEngine::launch_card_window(int c, int T, bool save_snaps, bool captu
                        W.moe_hq, W.moe_hd, W.moe_hsum, st);
         moe_down_accum(L.down_exps, W.top_ids, W.top_w, W.moe_hq, W.moe_hd, W.moe_hsum,
                        W.moe_out, W.bo_buf, T, st,
-                       T > 1 ? W.moe_exp_cnt : nullptr, T > 1 ? W.moe_exp_pairs : nullptr);
+                       T > 1 ? W.moe_exp_cnt : nullptr, T > 1 ? W.moe_exp_pairs : nullptr,
+                       T > 1 ? W.moe_active_exp : nullptr, T > 1 ? W.moe_n_active : nullptr);
         mark_b(pstats_.moe_dn_ms);
 
         // Ring AllReduce + ffn_post_conv + residual add

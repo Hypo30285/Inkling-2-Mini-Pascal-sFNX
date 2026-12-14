@@ -80,12 +80,12 @@ static __global__ void __launch_bounds__(256) k_rms_norm_f32(
     }
 }
 
-// Single-read SMEM-buffered fused RMSNorm + Split-Q8 (+ optional F32 out + optional BlockQ8_1).
-template <bool HAS_W, bool WRITE_Y, bool WRITE_Q81>
+// Single-read SMEM-buffered fused RMSNorm + Split-Q8 (+ optional F32 out + optional BlockQ8_1 + optional int32 xsum).
+template <bool HAS_W, bool WRITE_Y, bool WRITE_Q81, bool WRITE_XSUM>
 static __global__ void __launch_bounds__(256) k_rms_norm_quant_smem(
     const float* __restrict__ x, const float* __restrict__ w,
     float* __restrict__ y, int8_t* __restrict__ xq, float* __restrict__ xd,
-    BlockQ8_1* __restrict__ xq81, int dim, float eps) {
+    BlockQ8_1* __restrict__ xq81, int* __restrict__ xsum, int dim, float eps) {
     static_assert(RMS_SMEM_MAX_DIM * sizeof(float) + 32 <= 49152, "k_rms_norm_quant_smem SMEM <= 48 KB");
     __shared__ float sx[RMS_SMEM_MAX_DIM];
     __shared__ float s_warp[8];
@@ -109,6 +109,7 @@ static __global__ void __launch_bounds__(256) k_rms_norm_quant_smem(
     int8_t* xqt = xq + (size_t) t * dim;
     float* xdt = xd + (size_t) t * nb;
     BlockQ8_1* q81t = WRITE_Q81 ? (xq81 + (size_t) t * nb) : nullptr;
+    int* xsumt = WRITE_XSUM ? (xsum + (size_t) t * nb) : nullptr;
 
     for (int b = warp; b < nb; b += 8) {
         const int idx = b * 32 + lane;
@@ -122,24 +123,29 @@ static __global__ void __launch_bounds__(256) k_rms_norm_quant_smem(
         const int q = quant_i8_elem(val, inv_d);
         xqt[idx] = (int8_t) q;
         if (lane == 0) xdt[b] = d;
-        if constexpr (WRITE_Q81) {
+        if constexpr (WRITE_Q81 || WRITE_XSUM) {
             const int qsum = warp_sum_i32(q);
-            BlockQ8_1* dst = q81t + b;
-            dst->qs[lane] = (int8_t) q;
-            if (lane == 0) {
-                dst->d = __half_as_ushort(__float2half_rn(d));
-                dst->s = __half_as_ushort(__float2half_rn(d * (float) qsum));
+            if constexpr (WRITE_XSUM) {
+                if (lane == 0) xsumt[b] = qsum;
+            }
+            if constexpr (WRITE_Q81) {
+                BlockQ8_1* dst = q81t + b;
+                dst->qs[lane] = (int8_t) q;
+                if (lane == 0) {
+                    dst->d = __half_as_ushort(__float2half_rn(d));
+                    dst->s = __half_as_ushort(__float2half_rn(d * (float) qsum));
+                }
             }
         }
     }
 }
 
 // Fallback for dim > RMS_SMEM_MAX_DIM (reads x twice from L2, zero large SMEM).
-template <bool HAS_W, bool WRITE_Y, bool WRITE_Q81>
+template <bool HAS_W, bool WRITE_Y, bool WRITE_Q81, bool WRITE_XSUM>
 static __global__ void __launch_bounds__(256) k_rms_norm_quant_large(
     const float* __restrict__ x, const float* __restrict__ w,
     float* __restrict__ y, int8_t* __restrict__ xq, float* __restrict__ xd,
-    BlockQ8_1* __restrict__ xq81, int dim, float eps) {
+    BlockQ8_1* __restrict__ xq81, int* __restrict__ xsum, int dim, float eps) {
     __shared__ float s_warp[8];
     const int t = blockIdx.x;
     const int tid = threadIdx.x;
@@ -159,6 +165,7 @@ static __global__ void __launch_bounds__(256) k_rms_norm_quant_large(
     int8_t* xqt = xq + (size_t) t * dim;
     float* xdt = xd + (size_t) t * nb;
     BlockQ8_1* q81t = WRITE_Q81 ? (xq81 + (size_t) t * nb) : nullptr;
+    int* xsumt = WRITE_XSUM ? (xsum + (size_t) t * nb) : nullptr;
 
     for (int b = warp; b < nb; b += 8) {
         const int idx = b * 32 + lane;
@@ -172,13 +179,18 @@ static __global__ void __launch_bounds__(256) k_rms_norm_quant_large(
         const int q = quant_i8_elem(val, inv_d);
         xqt[idx] = (int8_t) q;
         if (lane == 0) xdt[b] = d;
-        if constexpr (WRITE_Q81) {
+        if constexpr (WRITE_Q81 || WRITE_XSUM) {
             const int qsum = warp_sum_i32(q);
-            BlockQ8_1* dst = q81t + b;
-            dst->qs[lane] = (int8_t) q;
-            if (lane == 0) {
-                dst->d = __half_as_ushort(__float2half_rn(d));
-                dst->s = __half_as_ushort(__float2half_rn(d * (float) qsum));
+            if constexpr (WRITE_XSUM) {
+                if (lane == 0) xsumt[b] = qsum;
+            }
+            if constexpr (WRITE_Q81) {
+                BlockQ8_1* dst = q81t + b;
+                dst->qs[lane] = (int8_t) q;
+                if (lane == 0) {
+                    dst->d = __half_as_ushort(__float2half_rn(d));
+                    dst->s = __half_as_ushort(__float2half_rn(d * (float) qsum));
+                }
             }
         }
     }
@@ -1111,38 +1123,46 @@ inline void rms_norm(const float* x, const float* w_opt, float* y, int T, int di
 
 inline void rms_norm_quant(const float* x, const float* w_opt, float* y_opt,
                            int8_t* xq, float* xd, BlockQ8_1* xq81_opt,
-                           int T, int dim, float eps, cudaStream_t st) {
+                           int T, int dim, float eps, cudaStream_t st,
+                           int* xsum_opt = nullptr) {
     if (T <= 0 || dim <= 0) return;
     if ((dim & 31) != 0) throw std::invalid_argument("rms_norm_quant: dim must be divisible by 32");
     const bool has_w = (w_opt != nullptr);
     const bool write_y = (y_opt != nullptr);
     const bool write_q81 = (xq81_opt != nullptr);
+    const bool write_xsum = (xsum_opt != nullptr);
     const bool use_smem = (dim <= detail::RMS_SMEM_MAX_DIM);
 
-#define INK_LAUNCH_RMSQ(HW, WY, WQ) \
-    do { \
-        if (use_smem) detail::k_rms_norm_quant_smem<HW, WY, WQ><<<T, 256, 0, st>>>(x, w_opt, y_opt, xq, xd, xq81_opt, dim, eps); \
-        else          detail::k_rms_norm_quant_large<HW, WY, WQ><<<T, 256, 0, st>>>(x, w_opt, y_opt, xq, xd, xq81_opt, dim, eps); \
-    } while (0)
+    auto launch = [&](auto hw_tag, auto wy_tag, auto wq_tag) {
+        constexpr bool HW = decltype(hw_tag)::value;
+        constexpr bool WY = decltype(wy_tag)::value;
+        constexpr bool WQ = decltype(wq_tag)::value;
+        if (write_xsum) {
+            if (use_smem) detail::k_rms_norm_quant_smem<HW, WY, WQ, true><<<T, 256, 0, st>>>(x, w_opt, y_opt, xq, xd, xq81_opt, xsum_opt, dim, eps);
+            else          detail::k_rms_norm_quant_large<HW, WY, WQ, true><<<T, 256, 0, st>>>(x, w_opt, y_opt, xq, xd, xq81_opt, xsum_opt, dim, eps);
+        } else {
+            if (use_smem) detail::k_rms_norm_quant_smem<HW, WY, WQ, false><<<T, 256, 0, st>>>(x, w_opt, y_opt, xq, xd, xq81_opt, nullptr, dim, eps);
+            else          detail::k_rms_norm_quant_large<HW, WY, WQ, false><<<T, 256, 0, st>>>(x, w_opt, y_opt, xq, xd, xq81_opt, nullptr, dim, eps);
+        }
+    };
 
     if (has_w) {
         if (write_y) {
-            if (write_q81) INK_LAUNCH_RMSQ(true, true, true);
-            else           INK_LAUNCH_RMSQ(true, true, false);
+            if (write_q81) launch(std::true_type{}, std::true_type{}, std::true_type{});
+            else           launch(std::true_type{}, std::true_type{}, std::false_type{});
         } else {
-            if (write_q81) INK_LAUNCH_RMSQ(true, false, true);
-            else           INK_LAUNCH_RMSQ(true, false, false);
+            if (write_q81) launch(std::true_type{}, std::false_type{}, std::true_type{});
+            else           launch(std::true_type{}, std::false_type{}, std::false_type{});
         }
     } else {
         if (write_y) {
-            if (write_q81) INK_LAUNCH_RMSQ(false, true, true);
-            else           INK_LAUNCH_RMSQ(false, true, false);
+            if (write_q81) launch(std::false_type{}, std::true_type{}, std::true_type{});
+            else           launch(std::false_type{}, std::true_type{}, std::false_type{});
         } else {
-            if (write_q81) INK_LAUNCH_RMSQ(false, false, true);
-            else           INK_LAUNCH_RMSQ(false, false, false);
+            if (write_q81) launch(std::false_type{}, std::false_type{}, std::true_type{});
+            else           launch(std::false_type{}, std::false_type{}, std::false_type{});
         }
     }
-#undef INK_LAUNCH_RMSQ
 }
 
 inline void quantize_split_q8(const float* x, int8_t* xq, float* xd, BlockQ8_1* xq81_opt,
