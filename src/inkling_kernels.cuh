@@ -1281,6 +1281,10 @@ inline void apply_tau(float* x, const float* tau, int T, int row_dim, cudaStream
     detail::k_apply_tau<<<grid, 256, 0, st>>>(x, tau, T, row_dim);
 }
 
+}  // namespace ink
+#include "inkling_dense_opt.cuh"
+namespace ink {
+
 // Dense Split-Q8S GEMV / batched GEMM.
 inline void dense_gemv_q8s(const Q8S& w, int n_out, int n_in,
                            const int8_t* xq, const float* xd, float* out, int T,
@@ -1313,6 +1317,8 @@ inline void dense_gemv_q8s(const Q8S& w, int n_out, int n_in,
     } else if (T == 2) {
         if (n_out >= 2048)      dispatch(std::integral_constant<int, 2>{}, std::integral_constant<int, 2>{});
         else                    dispatch(std::integral_constant<int, 1>{}, std::integral_constant<int, 2>{});
+    } else if (T >= 5 && detail::dense_tb8_enabled()) {
+        dispatch(std::integral_constant<int, 1>{}, std::integral_constant<int, 8>{});
     } else {
         if (n_out >= 2048)      dispatch(std::integral_constant<int, 2>{}, std::integral_constant<int, 4>{});
         else                    dispatch(std::integral_constant<int, 1>{}, std::integral_constant<int, 4>{});
@@ -1409,6 +1415,43 @@ inline void loop_control(const float* cur, const float* message,
                          int8_t* xq, float* xd, BlockQ8_1* xq81_opt,
                          cudaStream_t st, float eps = 1e-6f) {
     if (T <= 0) return;
+
+    // Fused float4 F32 fast-path (INK_CTRL_FUSE != 0, default 1):
+    // eliminates ctrl_g/ctrl_f DRAM round-trips, saturates all 30 SMs on ctrl_down,
+    // and achieves 100% lane utilization on ctrl_gain/ctrl_forget/combine.
+    const bool all_f32 = (ctrl_down.type == T_F32 &&
+                          ctrl_gain.type == T_F32 &&
+                          ctrl_forget.type == T_F32 &&
+                          ctrl_down.n_out == LOOP_GATE_RANK &&
+                          ctrl_down.n_in == 2 * N_EMB &&
+                          ctrl_gain.n_out == N_EMB &&
+                          ctrl_gain.n_in == LOOP_GATE_RANK &&
+                          ctrl_forget.n_out == N_EMB &&
+                          ctrl_forget.n_in == LOOP_GATE_RANK);
+    const bool aligned16 =
+        (((reinterpret_cast<uintptr_t>(cur) |
+           reinterpret_cast<uintptr_t>(message) |
+           reinterpret_cast<uintptr_t>(out) |
+           reinterpret_cast<uintptr_t>(ctrl_tmp) |
+           reinterpret_cast<uintptr_t>(ctrl_mid) |
+           reinterpret_cast<uintptr_t>(ctrl_down.p) |
+           reinterpret_cast<uintptr_t>(ctrl_gain.p) |
+           reinterpret_cast<uintptr_t>(ctrl_forget.p)) & 15u) == 0u);
+    if (all_f32 && aligned16 && detail::ctrl_fuse_enabled()) {
+        (void) ctrl_g;
+        (void) ctrl_f;
+        (void) xq;
+        (void) xd;
+        (void) xq81_opt;
+        detail::loop_control_f32_fused(
+            cur, message,
+            reinterpret_cast<const float*>(ctrl_down.p),
+            reinterpret_cast<const float*>(ctrl_gain.p),
+            reinterpret_cast<const float*>(ctrl_forget.p),
+            out, T, ctrl_tmp, ctrl_mid, st, eps);
+        return;
+    }
+
     // 1. Build gate_in = [rms_norm(cur); rms_norm(message)] (+ Split-Q8 twin for Q8S/Q6_K ctrl_down;
     //    note CardWork::xq/xd are sized for 2*N_EMB while CardWork::xq81 is sized for N_EMB only).
     const bool down_f32 = (ctrl_down.type == T_F32);
