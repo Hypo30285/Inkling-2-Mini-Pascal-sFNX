@@ -41,6 +41,11 @@ void usage() {
         "  --no-graphs                Disable CUDA Graph capture\n"
         "  --phase-trace              Print per-phase GPU timings\n"
         "  --dspark-block <2..8>      DSpark block size (default: 8)\n"
+        "  --p-min <F>                DSpark per-step min probability early-stop (default: 0=off)\n"
+        "  --p-cum <F>                DSpark cumulative probability early-stop (default: 0=off)\n"
+        "  --min-drafts <N>           DSpark min drafts before early-stop (default: 2)\n"
+        "  --dspark-w1-vram <auto|0|1> DSpark markov_w1 VRAM mode (default: auto)\n"
+        "  --no-dspark-graphs         Disable DSpark CUDA Graph capture\n"
         "  --expert-ram-gib <F>       Force ExpertCache host RAM offload (GiB)\n"
         "  --gpu-reserve <MiB>        VRAM headroom reserve per GPU (default: 1024)\n"
         "  --route-out <file.bin>     Save [24][128] uint32 expert route counts\n"
@@ -58,6 +63,7 @@ int main(int argc, char** argv) {
     int n_gen = 64, bench_pp = 0, runs = 1, dspark_block = 8;
     ink::ModelOpts mopts;
     ink::EngineOpts eopts;
+    ink::DSparkOpts dsopts = ink::dspark_opts_from_env();
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -77,6 +83,11 @@ int main(int argc, char** argv) {
         else if (a == "--no-graphs") eopts.cuda_graphs = false;
         else if (a == "--phase-trace") eopts.phase_trace = true;
         else if (a == "--dspark-block") dspark_block = std::stoi(need());
+        else if (a == "--p-min") dsopts.stop.p_min = std::stof(need());
+        else if (a == "--p-cum") dsopts.stop.p_cum_min = std::stof(need());
+        else if (a == "--min-drafts") dsopts.stop.min_drafts = std::max(0, std::stoi(need()));
+        else if (a == "--dspark-w1-vram") dsopts.w1_vram_mode = ink::parse_w1_vram_mode(need());
+        else if (a == "--no-dspark-graphs") dsopts.cuda_graphs = false;
         else if (a == "--expert-ram-gib") mopts.expert_ram_gib = std::stod(need());
         else if (a == "--gpu-reserve") mopts.gpu_reserve_mib = std::stoi(need());
         else if (a == "--route-in") route_in = need();
@@ -93,11 +104,13 @@ int main(int argc, char** argv) {
 
     try {
         const auto t_ld0 = std::chrono::steady_clock::now();
+        dsopts.gpu_reserve_mib = mopts.gpu_reserve_mib;
+        dsopts.gpu1_reserve_mib = mopts.gpu1_reserve_mib;
         ink::InklingModel model(model_path, mopts);
         ink::InklingEngine engine(model, eopts);
         std::unique_ptr<ink::DSpark> ds;
         if (!dspark_path.empty()) {
-            ds = std::make_unique<ink::DSpark>(model, dspark_path);
+            ds = std::make_unique<ink::DSpark>(model, dspark_path, dsopts);
             engine.dspark_attach(*ds);
         }
         if (eopts.cuda_graphs) engine.warm_graphs();
@@ -143,7 +156,7 @@ int main(int argc, char** argv) {
             int cur_tok = g0[0];
             gen.push_back(cur_tok);
 
-            long long prop = 0, acc = 0, rounds = 0;
+            long long prop = 0, acc = 0, rounds = 0, sum_T = 0;
             double sum_ds_ms = 0.0, sum_ver_ms = 0.0;
             const auto t_tg0 = std::chrono::steady_clock::now();
             while ((int) gen.size() < n_gen) {
@@ -160,6 +173,7 @@ int main(int argc, char** argv) {
                     std::vector<int> win;
                     win.push_back(cur_tok);
                     for (int d : drafts) win.push_back(d);
+                    sum_T += (long long) win.size();
                     prop += (long long) drafts.size();
                     auto greedy = engine.verify(win);
                     sum_ver_ms += engine.last_window_ms;
@@ -194,8 +208,9 @@ int main(int argc, char** argv) {
             acc_runs.push_back(acc_rate);
             final_gen = gen;
             if (rounds > 0) {
-                std::printf("run %d/%d: pp=%zu tok (%.2f tok/s) | tg=%zu tok (%.2f tok/s) | dspark_acc=%.2f%% (rounds=%lld, ds=%.1fms/rd, ver=%.1fms/rd)\n",
+                std::printf("run %d/%d: pp=%zu tok (%.2f tok/s) | tg=%zu tok (%.2f tok/s) | dspark_acc=%.2f%% (rounds=%lld, avg_T=%.2f, ds=%.1fms/rd, ver=%.1fms/rd)\n",
                             r + 1, runs, tokens.size(), pp_tps, gen.size(), tg_tps, acc_rate * 100.0, rounds,
+                            (double) sum_T / (double) rounds,
                             sum_ds_ms / (double) rounds, sum_ver_ms / (double) rounds);
             } else {
                 std::printf("run %d/%d: pp=%zu tok (%.2f tok/s) | tg=%zu tok (%.2f tok/s) | dspark_acc=0.00%% (rounds=0)\n",
@@ -226,6 +241,15 @@ int main(int argc, char** argv) {
                         "attn=%.2fms router=%.2fms moe_gu=%.2fms moe_dn=%.2fms ring=%.2fms lm_head=%.2fms\n",
                         ps.steps, ps.attn_res_ms, ps.loop_ctrl_ms, ps.attn_proj_ms, ps.short_conv_ms,
                         ps.attn_core_ms, ps.moe_route_ms, ps.moe_gu_ms, ps.moe_dn_ms, ps.ring_sync_ms, ps.lm_head_ms);
+        }
+        if (engine.dspark_trace_enabled() && engine.dspark_trace().rounds > 0) {
+            const auto& dt = engine.dspark_trace();
+            std::printf("DSPARK TRACE (%d rounds, %d markov_steps): body=%.2fms (%.2fms/rd) "
+                        "markov=%.2fms (%.2fms/rd, %.2fms/step)\n",
+                        dt.rounds, dt.markov_steps,
+                        dt.body_ms, dt.body_ms / (double) dt.rounds,
+                        dt.markov_ms, dt.markov_ms / (double) dt.rounds,
+                        dt.markov_steps > 0 ? (dt.markov_ms / (double) dt.markov_steps) : 0.0);
         }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "ink_run error: %s\n", e.what());

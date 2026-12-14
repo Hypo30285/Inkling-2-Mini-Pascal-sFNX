@@ -21,6 +21,14 @@
 namespace {
 
 // Minimal zero-dependency JSON field extractors for well-formed front/server.py IPC lines
+bool json_has(const std::string& line, const std::string& key) {
+    const std::string pat = "\"" + key + "\"";
+    size_t p = line.find(pat);
+    if (p == std::string::npos) return false;
+    p = line.find(':', p + pat.size());
+    return p != std::string::npos;
+}
+
 std::string json_str(const std::string& line, const std::string& key, const std::string& def = "") {
     const std::string pat = "\"" + key + "\"";
     size_t p = line.find(pat);
@@ -157,6 +165,37 @@ int main() {
                 eopts.prefill_chunk = (int) json_num(line, "prefill_chunk", 128);
                 dspark_block = std::max(2, std::min(8, (int) json_num(line, "dspark_block", 8)));
 
+                ink::DSparkOpts dsopts = ink::dspark_opts_from_env();
+                dsopts.gpu_reserve_mib = mopts.gpu_reserve_mib;
+                dsopts.gpu1_reserve_mib = mopts.gpu1_reserve_mib;
+                if (json_has(line, "dspark_p_min")) {
+                    dsopts.stop.p_min = (float) json_num(line, "dspark_p_min", dsopts.stop.p_min);
+                }
+                if (json_has(line, "dspark_p_cum")) {
+                    dsopts.stop.p_cum_min = (float) json_num(line, "dspark_p_cum", dsopts.stop.p_cum_min);
+                }
+                if (json_has(line, "dspark_min_drafts")) {
+                    dsopts.stop.min_drafts = std::max(0, (int) json_num(line, "dspark_min_drafts", dsopts.stop.min_drafts));
+                }
+                if (json_has(line, "dspark_w1_vram")) {
+                    const std::string s = json_str(line, "dspark_w1_vram", "");
+                    if (!s.empty()) {
+                        dsopts.w1_vram_mode = ink::parse_w1_vram_mode(s);
+                    } else if (json_bool(line, "dspark_w1_vram", false)) {
+                        dsopts.w1_vram_mode = 1;
+                    } else {
+                        const double v = json_num(line, "dspark_w1_vram", -999.0);
+                        if (v != -999.0) {
+                            dsopts.w1_vram_mode = (v < 0.0) ? -1 : ((v == 0.0) ? 0 : 1);
+                        } else {
+                            dsopts.w1_vram_mode = 0;  // explicit JSON false
+                        }
+                    }
+                }
+                if (json_has(line, "dspark_graphs")) {
+                    dsopts.cuda_graphs = json_bool(line, "dspark_graphs", dsopts.cuda_graphs);
+                }
+
                 engine.reset();
                 dspark.reset();
                 model.reset();
@@ -164,7 +203,7 @@ int main() {
                 model = std::make_unique<ink::InklingModel>(model_path, mopts);
                 engine = std::make_unique<ink::InklingEngine>(*model, eopts);
                 if (!dspark_path.empty()) {
-                    dspark = std::make_unique<ink::DSpark>(*model, dspark_path);
+                    dspark = std::make_unique<ink::DSpark>(*model, dspark_path, dsopts);
                     engine->dspark_attach(*dspark);
                 }
                 if (eopts.cuda_graphs) engine->warm_graphs();
@@ -401,9 +440,23 @@ int main() {
                         const auto greedy = engine->verify(win);
                         const int T = (int) win.size();
 
-                        // Use zero-copy device argmax fast path ONLY when both phases are greedy & unpenalized
-                        // (or current phase is greedy & unpenalized and cannot flip to a stochastic phase in-window).
-                        const bool need_topk = penalize || think_temp > 0.0f || ans_temp > 0.0f;
+                        // Use zero-copy device argmax fast path when unpenalized and greedy:
+                        //   - In answer phase (!in_think && ans_temp <= 0 && !penalize), skip top_tokens()
+                        //     unless TOK_CONTENT_THINK appears in drafts or greedy with think_temp > 0.
+                        bool flip_to_stoch_think = false;
+                        if (!in_think && ans_temp <= 0.0f && !penalize && think_temp > 0.0f) {
+                            for (int tok : drafts) {
+                                if (tok == ink::TOK_CONTENT_THINK) { flip_to_stoch_think = true; break; }
+                            }
+                            if (!flip_to_stoch_think) {
+                                for (int tok : greedy) {
+                                    if (tok == ink::TOK_CONTENT_THINK) { flip_to_stoch_think = true; break; }
+                                }
+                            }
+                        }
+                        const bool need_topk = penalize
+                            || (in_think ? (think_temp > 0.0f || ans_temp > 0.0f)
+                                         : (ans_temp > 0.0f || flip_to_stoch_think));
                         std::vector<std::vector<ink::Cand>> top_cands;
                         if (need_topk) {
                             std::vector<ink::PenaltyRow> pens;

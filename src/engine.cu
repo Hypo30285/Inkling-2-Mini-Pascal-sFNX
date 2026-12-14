@@ -221,6 +221,8 @@ void InklingEngine::dspark_attach(const DSpark& ds) {
     }
     ds_ = &ds;
     ds_->init_state(ds_states_, opts_.max_ctx);
+    ds_trace_en_ = opts_.phase_trace || env_flag("INK_DS_TRACE", false);
+    ds_trace_ = DSparkTrace{};
     // Invalidate existing CUDA graphs so they recapture with DSpark tap captures enabled
     for (int c = 0; c < NCARD; ++c) {
         auto& W = cards_[(size_t) c];
@@ -242,7 +244,8 @@ void InklingEngine::dspark_inject(int n_rows, int pos0) {
 }
 
 void InklingEngine::dspark_draft(int pos0, int anchor_tok, int block_size,
-                                 std::vector<int>& out_drafts, float temp, uint64_t* rng_state) {
+                                 std::vector<int>& out_drafts, float temp, uint64_t* rng_state,
+                                 const DSparkStopCfg* stop_opt) {
     if (!ds_ || ds_states_.empty()) {
         out_drafts.clear();
         return;
@@ -250,7 +253,8 @@ void InklingEngine::dspark_draft(int pos0, int anchor_tok, int block_size,
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<cudaStream_t> sts(NCARD);
     for (int c = 0; c < NCARD; ++c) sts[(size_t) c] = cards_[(size_t) c].st;
-    ds_->draft(m_, ds_states_, sts, pos0, anchor_tok, block_size, out_drafts, temp, rng_state);
+    ds_->draft(m_, ds_states_, sts, pos0, anchor_tok, block_size, out_drafts, temp, rng_state,
+               stop_opt, ds_trace_en_ ? &ds_trace_ : nullptr);
     last_dspark_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t0).count();
 }
@@ -258,7 +262,8 @@ void InklingEngine::dspark_draft(int pos0, int anchor_tok, int block_size,
 void InklingEngine::dspark_draft_dist(int pos0, int anchor_tok, int block_size,
                                       const SamplingParams& sp, const PenaltyRow* pen_opt,
                                       std::vector<int>& out_drafts, std::vector<Dist>& out_q_dists,
-                                      uint64_t* rng_state) {
+                                      uint64_t* rng_state,
+                                      const DSparkStopCfg* stop_opt) {
     if (!ds_ || ds_states_.empty()) {
         out_drafts.clear();
         out_q_dists.clear();
@@ -268,7 +273,7 @@ void InklingEngine::dspark_draft_dist(int pos0, int anchor_tok, int block_size,
     std::vector<cudaStream_t> sts(NCARD);
     for (int c = 0; c < NCARD; ++c) sts[(size_t) c] = cards_[(size_t) c].st;
     ds_->draft_dist(m_, ds_states_, sts, pos0, anchor_tok, block_size, sp, pen_opt,
-                    out_drafts, out_q_dists, rng_state);
+                    out_drafts, out_q_dists, rng_state, stop_opt, ds_trace_en_ ? &ds_trace_ : nullptr);
     last_dspark_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t0).count();
 }
@@ -857,9 +862,9 @@ void InklingEngine::warm_graphs() {
     if (!opts_.cuda_graphs || opts_.phase_trace || debug_dump != nullptr) return;
     std::vector<int> sizes = {1};
     if (ds_ != nullptr) {
-        sizes.push_back(2);
-        sizes.push_back(4);
-        sizes.push_back(8);
+        for (int t = 2; t <= DS_BLK_MAX; ++t) {
+            sizes.push_back(t);
+        }
     }
     for (int T : sizes) {
         if (T > INK_MAXT || cards_[0].win_graphs[T] != nullptr) continue;
@@ -867,6 +872,11 @@ void InklingEngine::warm_graphs() {
         // Capture & execute dummy warmup, then reset state cleanly back to pos=0
         verify(dummy);
         commit(1);
+    }
+    if (ds_ != nullptr && !ds_states_.empty()) {
+        std::vector<cudaStream_t> sts(NCARD);
+        for (int c = 0; c < NCARD; ++c) sts[(size_t) c] = cards_[(size_t) c].st;
+        ds_->warm_graphs(m_, ds_states_, sts);
     }
     reset();
 }

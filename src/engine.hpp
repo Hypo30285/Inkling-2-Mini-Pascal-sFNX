@@ -187,13 +187,15 @@ public:
     bool has_dspark() const { return ds_ != nullptr; }
     void dspark_inject(int n_rows, int pos0);
     void dspark_draft(int pos0, int anchor_tok, int block_size, std::vector<int>& out_drafts,
-                      float temp = 0.0f, uint64_t* rng_state = nullptr);
+                      float temp = 0.0f, uint64_t* rng_state = nullptr,
+                      const DSparkStopCfg* stop_opt = nullptr);
     void dspark_draft_dist(int pos0, int anchor_tok, int block_size,
                            const SamplingParams& sp, const PenaltyRow* pen_opt,
                            std::vector<int>& out_drafts, std::vector<Dist>& out_q_dists,
-                           uint64_t* rng_state = nullptr);
+                           uint64_t* rng_state = nullptr,
+                           const DSparkStopCfg* stop_opt = nullptr);
 
-    // Warm CUDA graphs for common window sizes (T = 1, 2, 4, 8)
+    // Warm CUDA graphs for window sizes (T = 1, plus T = 2..8 & DSpark graphs when attached)
     void warm_graphs();
 
     // Telemetry & diagnostics
@@ -201,6 +203,9 @@ public:
     std::vector<long> used_vram_mib() const;
     std::vector<uint32_t> route_counts() const;
     const PhaseStats& phase_stats() const { return pstats_; }
+    const DSparkTrace& dspark_trace() const { return ds_trace_; }
+    bool dspark_trace_enabled() const { return ds_trace_en_; }
+    void reset_dspark_trace() { ds_trace_ = DSparkTrace{}; }
     double last_window_ms = 0.0;
     double last_prefill_ms = 0.0;
     double last_dspark_ms = 0.0;
@@ -218,6 +223,8 @@ private:
     std::vector<CardWork> cards_;
     const DSpark* ds_ = nullptr;
     std::vector<DSparkState> ds_states_;
+    bool ds_trace_en_ = false;
+    DSparkTrace ds_trace_;
     PhaseStats pstats_;
 
     std::vector<int> run_window_impl(const std::vector<int>& tokens, bool save_snaps, bool capture_taps);

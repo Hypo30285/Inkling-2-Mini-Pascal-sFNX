@@ -3,8 +3,12 @@
 //   - Target layer taps [5, 23, 41, 48] -> per-layer ctx_mix/ctx_norm -> k_ctx/v_ctx + f_rnn
 //   - 3 transformer layers: 24 Q heads, 8 KV heads, HD=128, FF=9216, NeoX RoPE theta=1e6
 //   - Block-uniform SWA pattern [SWA 1025, full, SWA 1025], non-causal over block [0..B-1]
-//   - Shared target lm_head (Q8S / Q6_K / F32, unpadded slice) + 7-step RNN Markov head + 30.0 softcap
+//   - Shared target lm_head (Q8S / Q6_K / F32, unpadded slice) + RNN Markov head + 30.0 softcap
+//   - Stage 1+2: adaptive early-stop via online Milakov-Gimelshein full-200K softmax,
+//     auto-VRAM markov_w1 (51.9 MiB Q8_0) + fused k_ds_w1_pack_joint_q8, CUDA-graphed body &
+//     Markov chain, pure-sm_61 4-pass radix Top-64, and overlapped pinned multi-GPU D2H.
 //   - Pure sm_61 ONLY (0 HMMA, 0 HFMA2/HMUL2/HADD2, <= 48 KB SMEM, 0 B stack spills)
+#define INK_DSPARK_KERNELS_IMPL
 #include "dspark.hpp"
 
 #include <cuda_fp16.h>
@@ -136,6 +140,14 @@ void* state_alloc(DSparkState& st, size_t bytes) {
     return p;
 }
 
+void* state_host_alloc(DSparkState& st, size_t bytes) {
+    if (bytes == 0) return nullptr;
+    void* p = nullptr;
+    ck(cudaHostAlloc(&p, bytes, cudaHostAllocPortable), "state cudaHostAlloc");
+    st.host_allocs.push_back(p);
+    return p;
+}
+
 const float* upload_f32_slice(DSparkCard& dc, const Tensor& t, size_t off_elems = 0, size_t count = 0) {
     if (t.type != T_F32) {
         throw std::runtime_error("dspark: expected F32 tensor '" + t.name + "'");
@@ -221,10 +233,17 @@ __device__ __forceinline__ uint32_t ds_load_u32_2b(const uint8_t* p) {
     return (uint32_t) p16[0] | ((uint32_t) p16[1] << 16);
 }
 
+#if INK_NCARD > 1
 __global__ void __launch_bounds__(32) k_ds_inc_tag(unsigned* __restrict__ tagp) {
     if (threadIdx.x == 0) {
         *tagp = *tagp + 1u;
     }
+}
+#endif
+
+__global__ void __launch_bounds__(256) k_ds_zero_f32(float* __restrict__ dst, int n) {
+    const int i = blockIdx.x * 256 + threadIdx.x;
+    if (i < n) dst[i] = 0.0f;
 }
 
 // Mix 4 target taps -> RMSNorm -> store into f_rnn_ring[(pos0 + off + r) & 63].
@@ -421,16 +440,18 @@ k_ds_swiglu_q8(const float* __restrict__ gate, const float* __restrict__ up,
 }
 
 // Per-head Q and K RMSNorm + NeoX RoPE (theta=1e6, HD=128) in-place on q_buf / k_buf.
+// Reads pos0 dynamically from pos0_dev (when non-null) for CUDA-Graph compatibility.
 // Grid: dim3(NQ_CARD + NKV_CARD, B), Block: 128.
 __global__ void __launch_bounds__(128)
 k_ds_qk_norm_rope(float* __restrict__ q_buf, float* __restrict__ k_buf,
                   const float* __restrict__ q_norm, const float* __restrict__ k_norm,
-                  int pos0, float eps) {
+                  int pos0_imm, const int* __restrict__ pos0_dev, float eps) {
     __shared__ float sh[4];
     __shared__ float sx[HD];
     const int hb = blockIdx.x;
     const int t = blockIdx.y;
     const int i = threadIdx.x;
+    const int pos0 = pos0_dev ? pos0_dev[0] : pos0_imm;
     const int pos = pos0 + t;
 
     const bool is_q = (hb < NQ_CARD);
@@ -459,18 +480,21 @@ k_ds_qk_norm_rope(float* __restrict__ q_buf, float* __restrict__ k_buf,
 
 // Non-causal GQA attention for DSpark block [0..B-1] attending to injected KV cache [ctx_lo..pos0-1] + block K/V [0..B-1].
 // Block-uniform SWA anchored at pos0: ctx_lo = is_swa ? max(0, pos0 - (DS_SWA - 1)) : 0.
+// Reads pos0 dynamically from pos0_dev (when non-null) for CUDA-Graph compatibility.
 // Grid: dim3(NKV_CARD, B), Block: 256 (8 warps, 4 dims/lane, Q_PER_KV = 3).
 __global__ void __launch_bounds__(256)
 k_ds_attn(const float* __restrict__ q_buf,
           const __half* __restrict__ k_cache, const __half* __restrict__ v_cache,
           const float* __restrict__ k_buf, const float* __restrict__ v_buf,
-          float* __restrict__ att_out, int pos0, int B, int kv_cap, bool is_swa) {
+          float* __restrict__ att_out, int pos0_imm, const int* __restrict__ pos0_dev,
+          int B, int kv_cap, bool is_swa) {
     const int kvh = blockIdx.x;
     const int t = blockIdx.y;
     const int tid = threadIdx.x;
     const int warp = tid >> 5;
     const int lane = tid & 31;
 
+    const int pos0 = pos0_dev ? pos0_dev[0] : pos0_imm;
     const int ctx_lo = is_swa ? max(0, pos0 - (DS_SWA - 1)) : 0;
     const int n_ctx = max(0, pos0 - ctx_lo);
     const int total = n_ctx + B;
@@ -739,36 +763,6 @@ k_ds_gemm_f32(const float* __restrict__ W, const float* __restrict__ X,
     }
 }
 
-// Pack [rnn_state(256); w1_prev(256); hidden_i(2304); f_rnn(2304)] (5120 floats = 160 Q8 blocks)
-// and quantize directly to Split-Q8 (xq, xd) for joint_proj.
-// Grid: 20 blocks (20 * 8 = 160 warps = 160 blocks of 32), Block: 256.
-__global__ void __launch_bounds__(256)
-k_ds_pack_joint_q8(const float* __restrict__ rnn_state, const float* __restrict__ w1_prev,
-                   const float* __restrict__ hidden_i, const float* __restrict__ f_rnn,
-                   int8_t* __restrict__ xq, float* __restrict__ xd) {
-    const int bl = blockIdx.x * 8 + (threadIdx.x >> 5);
-    if (bl >= DS_JOINT_IN / 32) return;
-    const int lane = threadIdx.x & 31;
-    const int idx = bl * 32 + lane;
-
-    float v;
-    if (idx < DS_RANK) {
-        v = rnn_state[idx];
-    } else if (idx < 2 * DS_RANK) {
-        v = w1_prev[idx - DS_RANK];
-    } else if (idx < 2 * DS_RANK + N_EMB) {
-        v = hidden_i[idx - 2 * DS_RANK];
-    } else {
-        v = f_rnn[idx - (2 * DS_RANK + N_EMB)];
-    }
-
-    const float amax = warp_max(fabsf(v));
-    const float d = amax / 127.0f;
-    const int q = (amax > 0.0f) ? max(-127, min(127, __float2int_rn(v / d))) : 0;
-    xq[idx] = (int8_t) q;
-    if (lane == 0) xd[bl] = d;
-}
-
 // GRU Markov head step:
 //   gate   = sigmoid(joint_out[0..255] + joint_bias[0..255])
 //   cand   = tanh(joint_out[256..511] + joint_bias[256..511])
@@ -800,12 +794,14 @@ k_ds_gru_step_q8(const float* __restrict__ joint_out, const float* __restrict__ 
 }
 
 // Fused markov_w2[n_vocab, 256] @ markov + markov_w2_b + base_logits -> softcap (30.0f) in-place on logits.
+// When ctl_opt != nullptr, selects row ctl_opt->step_i of logits (CUDA-Graph safe!).
 // 8 lanes per row (1 block of 32 per lane -> 2 int4 loads = 8 __dp4a), 4 rows per warp, 32 rows per block.
 // Grid: (n_vocab + 31) / 32, Block: 256.
 __global__ void __launch_bounds__(256)
 k_ds_markov_w2_softcap(Q8S W, const float* __restrict__ bias_opt,
                        const int8_t* __restrict__ xq, const float* __restrict__ xd,
-                       float* __restrict__ logits, int n_vocab, float softcap) {
+                       float* __restrict__ logits, int n_vocab, float softcap,
+                       const DSControl* __restrict__ ctl_opt) {
     const int warp = threadIdx.x >> 5;
     const int lane = threadIdx.x & 31;
     const int r = (blockIdx.x * 8 + warp) * 4 + (lane >> 3);
@@ -834,221 +830,28 @@ k_ds_markov_w2_softcap(Q8S W, const float* __restrict__ bias_opt,
     val += __shfl_xor_sync(0xffffffffu, val, 1);
 
     if (b == 0) {
-        float col = logits[r] + val + (bias_opt ? bias_opt[r] : 0.0f);
+        float* col_ptr = ctl_opt ? (logits + (size_t) ctl_opt->step_i * (size_t) n_vocab) : logits;
+        float col = col_ptr[r] + val + (bias_opt ? bias_opt[r] : 0.0f);
         if (softcap > 0.0f) {
             col = softcap * tanhf(col / softcap);
         }
-        logits[r] = col;
+        col_ptr[r] = col;
     }
 }
 
-// Single-block deterministic argmax over n_vocab floats (lowest index breaks ties).
-// Grid: 1 block, Block: 256.
-__global__ void __launch_bounds__(256)
-k_ds_argmax(const float* __restrict__ logits, int n_vocab,
-            float* __restrict__ out_val, int* __restrict__ out_idx) {
-    __shared__ float sv[8];
-    __shared__ int si[8];
-    const int tid = threadIdx.x;
-    const int warp = tid >> 5;
-    const int lane = tid & 31;
-
-    float bv = -INFINITY;
-    int bi = 0;
-    for (int i = tid; i < n_vocab; i += 256) {
-        const float v = logits[i];
-        if (v > bv || (v == bv && i < bi)) {
-            bv = v;
-            bi = i;
-        }
-    }
-
-#pragma unroll
-    for (int off = 16; off > 0; off >>= 1) {
-        const float ov = __shfl_xor_sync(0xffffffffu, bv, off);
-        const int oi = __shfl_xor_sync(0xffffffffu, bi, off);
-        if (ov > bv || (ov == bv && oi < bi)) {
-            bv = ov;
-            bi = oi;
-        }
-    }
-    if (lane == 0) {
-        sv[warp] = bv;
-        si[warp] = bi;
-    }
-    __syncthreads();
-    if (tid == 0) {
-        float fv = sv[0];
-        int fi = si[0];
-#pragma unroll
-        for (int w = 1; w < 8; ++w) {
-            if (sv[w] > fv || (sv[w] == fv && si[w] < fi)) {
-                fv = sv[w];
-                fi = si[w];
-            }
-        }
-        out_val[0] = fv;
-        out_idx[0] = fi;
-    }
-}
-
-// Exact single-block Top-64 extractor over n_vocab logits (with deterministic tie-break on lower global ID).
-// Uses the guaranteed lower-bound theorem: 64th largest of 256 disjoint thread maxes <= true 64th largest!
-// Grid: 1 block, Block: 256.
-__global__ void __launch_bounds__(256)
-k_ds_top64(const float* __restrict__ logits, int n_vocab, int vocab0,
-           float* __restrict__ out_vals, int* __restrict__ out_ids) {
-    constexpr int CAP = 1024;
-    __shared__ float cand_v[CAP];
-    __shared__ int cand_i[CAP];
-    __shared__ float tmax_v[256];
-    __shared__ int count_s;
-    __shared__ float thresh_s;
-    __shared__ float maxv_s;
-    static_assert((sizeof(cand_v) + sizeof(cand_i) + sizeof(tmax_v)) <= 48 * 1024,
-                  "k_ds_top64 SMEM exceeds 48 KB");
-
-    const int tid = threadIdx.x;
-    const int k_want = min(64, n_vocab);
-
-    // Pass 1: each thread finds its disjoint subset max.
-    float my_max = -INFINITY;
-    for (int i = tid; i < n_vocab; i += 256) {
-        my_max = fmaxf(my_max, logits[i]);
-    }
-    tmax_v[tid] = my_max;
-    __syncthreads();
-
-    // Thread 0 finds the k_want-th largest of tmax_v[0..255] (guaranteed <= true k_want-th largest)
-    // and global max.
-    if (tid == 0) {
-        // Partial selection sort for top k_want of 256 values (256 * 64 iterations -> ~3 us)
-        for (int a = 0; a < k_want; ++a) {
-            int best = a;
-            float bv = tmax_v[a];
-            for (int b = a + 1; b < 256; ++b) {
-                if (tmax_v[b] > bv) {
-                    bv = tmax_v[b];
-                    best = b;
-                }
-            }
-            const float tmp = tmax_v[a];
-            tmax_v[a] = tmax_v[best];
-            tmax_v[best] = tmp;
-        }
-        maxv_s = tmax_v[0];
-        thresh_s = tmax_v[k_want - 1];
-    }
-    __syncthreads();
-
-    // Pass 2: collect all elements >= thresh_s (tighten via bisection if count > CAP).
-    __shared__ float lo_s;
-    __shared__ float hi_s;
-    __shared__ int done_s;
-    if (tid == 0) {
-        lo_s = thresh_s;
-        hi_s = maxv_s;
-        done_s = 0;
-    }
-    __syncthreads();
-
-    for (int attempt = 0; attempt < 32; ++attempt) {
-        if (tid == 0) count_s = 0;
-        __syncthreads();
-        const float th = thresh_s;
-        for (int i = tid; i < n_vocab; i += 256) {
-            const float v = logits[i];
-            if (v >= th) {
-                const int pos = atomicAdd(&count_s, 1);
-                if (pos < CAP) {
-                    cand_v[pos] = v;
-                    cand_i[pos] = vocab0 + i;
-                }
-            }
-        }
-        __syncthreads();
-        const int cnt = count_s;
-        if (cnt <= CAP && cnt >= k_want) {
-            if (tid == 0) done_s = 1;
-            __syncthreads();
-            break;
-        }
-        if (tid == 0) {
-            if (cnt > CAP) {
-                lo_s = th;
-            } else {
-                hi_s = th;
-            }
-            const float mid = 0.5f * (lo_s + hi_s);
-            if (mid == lo_s || mid == hi_s || !(mid > lo_s && mid < hi_s)) {
-                done_s = 2;  // Converged to flat tie boundary at lo_s
-            } else {
-                thresh_s = mid;
-            }
-        }
-        __syncthreads();
-        if (done_s != 0) break;
-    }
-
-    // Flat-tie boundary fallback: collect all elements strictly > lo_s, then fill ties == lo_s in ascending index order.
-    if (done_s != 1) {
-        if (tid == 0) count_s = 0;
-        __syncthreads();
-        const float tie_v = lo_s;
-        for (int i = tid; i < n_vocab; i += 256) {
-            const float v = logits[i];
-            if (v > tie_v) {
-                const int pos = atomicAdd(&count_s, 1);
-                if (pos < CAP) {
-                    cand_v[pos] = v;
-                    cand_i[pos] = vocab0 + i;
-                }
-            }
-        }
-        __syncthreads();
-        if (tid == 0 && count_s < k_want) {
-            for (int i = 0; i < n_vocab && count_s < k_want; ++i) {
-                if (logits[i] == tie_v) {
-                    cand_v[count_s] = tie_v;
-                    cand_i[count_s] = vocab0 + i;
-                    ++count_s;
-                }
-            }
-        }
-        __syncthreads();
-    }
-
-    const int n_cand = min(count_s, CAP);
-    if (tid == 0) {
-        // Select top k_want from cand_v/cand_i[0..n_cand-1] descending by (val, -id).
-        for (int a = 0; a < min(k_want, n_cand); ++a) {
-            int best = a;
-            float bv = cand_v[a];
-            int bi = cand_i[a];
-            for (int b = a + 1; b < n_cand; ++b) {
-                const float vv = cand_v[b];
-                const int vi = cand_i[b];
-                if (vv > bv || (vv == bv && vi < bi)) {
-                    bv = vv;
-                    bi = vi;
-                    best = b;
-                }
-            }
-            cand_v[best] = cand_v[a];
-            cand_i[best] = cand_i[a];
-            cand_v[a] = bv;
-            cand_i[a] = bi;
-        }
-        for (int a = 0; a < 64; ++a) {
-            if (a < min(k_want, n_cand)) {
-                out_vals[a] = cand_v[a];
-                out_ids[a] = cand_i[a];
-            } else {
-                out_vals[a] = -INFINITY;
-                out_ids[a] = vocab0;
-            }
-        }
-    }
+// Sparse GPU penalty pass on DSpark per-card logits slice before argmax / top-64.
+__global__ void __launch_bounds__(256) k_ds_apply_pen(
+    float* __restrict__ logits, int n_vocab, int vocab0,
+    const int* __restrict__ pen_tok, const int* __restrict__ pen_cnt, int n_pen,
+    float repeat, float freq, float present) {
+    const int i = blockIdx.x * 256 + threadIdx.x;
+    if (i >= n_pen) return;
+    const int loc = pen_tok[i] - vocab0;
+    const int cnt = pen_cnt[i];
+    if (loc < 0 || loc >= n_vocab || cnt <= 0) return;
+    float l = logits[loc];
+    l = (l <= 0.0f) ? (l * repeat) : (l / repeat);
+    logits[loc] = l - (float) cnt * freq - present;
 }
 
 void launch_gemm_q8s(const DW& w, const int8_t* xq, const float* xd,
@@ -1094,7 +897,8 @@ void launch_target_lm_head(const DW& lm_head, int n_vocab_unpad_card,
 // DSpark Implementation
 // ============================================================================
 
-DSpark::DSpark(const InklingModel& target, const std::string& gguf_path) : g_(gguf_path) {
+DSpark::DSpark(const InklingModel& target, const std::string& gguf_path, const DSparkOpts& opts)
+    : g_(gguf_path), opts_(opts) {
     const std::string arch = g_.s("general.architecture");
     if (arch != "dflash") {
         throw std::runtime_error("dspark: expected general.architecture='dflash', got '" + arch + "'");
@@ -1138,7 +942,6 @@ DSpark::DSpark(const InklingModel& target, const std::string& gguf_path) : g_(gg
         }
     }
 
-    // Keep markov_w1 [256, 200058] strictly in mmap'd host RAM (0 MiB VRAM).
     markov_w1_t_ = &g_.t("markov_w1.weight");
     if (markov_w1_t_->ne[0] != DS_RANK || markov_w1_t_->ne[1] != N_VOCAB_UNPAD) {
         throw std::runtime_error("dspark: unexpected markov_w1.weight shape");
@@ -1224,10 +1027,51 @@ DSpark::DSpark(const InklingModel& target, const std::string& gguf_path) : g_(gg
         if (e) std::rethrow_exception(e);
     }
 
+    // Auto-VRAM decision for markov_w1.weight (51.9 MiB raw Q8_0 per card)
+    const bool w1_is_q8 = (markov_w1_t_->type == T_Q8_0 &&
+                           markov_w1_t_->row_bytes() == (size_t) (DS_RANK / 32) * 34);
+    long min_free_after_res = std::numeric_limits<long>::max();
+    for (int c = 0; c < NCARD; ++c) {
+        ck(cudaSetDevice(cards_[c].dev), "w1 vram check setdev");
+        size_t free_b = 0, tot_b = 0;
+        ck(cudaMemGetInfo(&free_b, &tot_b), "w1 cudaMemGetInfo");
+        const long res_mib = (c == 1 && NCARD > 1)
+            ? (long) std::max(opts_.gpu_reserve_mib, opts_.gpu1_reserve_mib)
+            : (long) opts_.gpu_reserve_mib;
+        const long free_after_res = (long) (free_b >> 20) - res_mib;
+        min_free_after_res = std::min(min_free_after_res, free_after_res);
+    }
+
+    bool want_w1_vram = false;
+    if (w1_is_q8) {
+        if (opts_.w1_vram_mode == 1) {
+            want_w1_vram = true;
+        } else if (opts_.w1_vram_mode < 0) {
+            want_w1_vram = (min_free_after_res >= (long) opts_.w1_min_free_mib);
+        }
+    }
+
+    if (want_w1_vram) {
+        for (int c = 0; c < NCARD; ++c) {
+            auto& dc = cards_[c];
+            ck(cudaSetDevice(dc.dev), "upload markov_w1 setdev");
+            uint8_t* p = reinterpret_cast<uint8_t*>(card_alloc(dc, markov_w1_t_->nbytes));
+            ck(cudaMemcpy(p, markov_w1_t_->data, markov_w1_t_->nbytes, cudaMemcpyHostToDevice),
+               "upload markov_w1_dev");
+            dc.markov_w1_dev = p;
+        }
+        w1_in_vram_ = true;
+    }
+
     std::fprintf(stderr,
-                 "dspark: loaded %s (3 layers, TP=%d, block=%d, taps=[%d,%d,%d,%d], markov_w1=host RAM)\n",
+                 "dspark: loaded %s (3 layers, TP=%d, block=%d, taps=[%d,%d,%d,%d], "
+                 "markov_w1=%s [free_after_res=%ld MiB], graphs=%s, stop={p_min=%.3f,p_cum=%.3f,min=%d})\n",
                  gguf_path.c_str(), NCARD, block_size_,
-                 target_layers_[0], target_layers_[1], target_layers_[2], target_layers_[3]);
+                 target_layers_[0], target_layers_[1], target_layers_[2], target_layers_[3],
+                 w1_in_vram_ ? "VRAM (51.9 MiB Q8_0)" : "host RAM",
+                 min_free_after_res,
+                 opts_.cuda_graphs ? "on" : "off",
+                 opts_.stop.p_min, opts_.stop.p_cum_min, opts_.stop.min_drafts);
 }
 
 DSpark::~DSpark() {
@@ -1272,7 +1116,6 @@ void DSpark::init_state(std::vector<DSparkState>& states, int max_ctx) const {
         for (int k = 0; k < DS_NTAP; ++k) {
             st.taps[k] = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_TAP_MAX * N_EMB * sizeof(float)));
         }
-        st.mix_buf  = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_INJ_TILE * N_EMB * sizeof(float)));
         st.hidden   = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_BLK_MAX * N_EMB * sizeof(float)));
         st.norm_buf = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_BLK_MAX * N_EMB * sizeof(float)));
         st.q_buf    = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_BLK_MAX * Q_DIM_CARD * sizeof(float)));
@@ -1285,30 +1128,69 @@ void DSpark::init_state(std::vector<DSparkState>& states, int max_ctx) const {
         st.xq       = reinterpret_cast<int8_t*>(state_alloc(st, xq_elems));
         st.xd       = reinterpret_cast<float*>(state_alloc(st, (xq_elems / 32) * sizeof(float)));
 
-        st.base_logits = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_BLK_MAX * dc.n_vocab * sizeof(float)));
-        st.rnn_state   = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_RANK * sizeof(float)));
-        st.joint_in    = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_JOINT_IN * sizeof(float)));
-        st.joint_out   = reinterpret_cast<float*>(state_alloc(st, (size_t) (3 * DS_RANK) * sizeof(float)));
-        st.markov_vec  = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_RANK * sizeof(float)));
-        st.w1_row_dev  = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_RANK * sizeof(float)));
-        st.best_val    = reinterpret_cast<float*>(state_alloc(st, sizeof(float)));
-        st.best_idx    = reinterpret_cast<int*>(state_alloc(st, sizeof(int)));
-        st.topk_vals   = reinterpret_cast<float*>(state_alloc(st, 64 * sizeof(float)));
-        st.topk_ids    = reinterpret_cast<int*>(state_alloc(st, 64 * sizeof(int)));
-        st.pen_tok     = reinterpret_cast<int*>(state_alloc(st, (size_t) INK_PEN_MAX_UNIQUE * sizeof(int)));
-        st.pen_cnt     = reinterpret_cast<int*>(state_alloc(st, (size_t) INK_PEN_MAX_UNIQUE * sizeof(int)));
-        st.ring_tag    = reinterpret_cast<unsigned*>(state_alloc(st, sizeof(unsigned)));
+        st.base_logits     = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_BLK_MAX * dc.n_vocab * sizeof(float)));
+        st.rnn_state       = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_RANK * sizeof(float)));
+        st.joint_out       = reinterpret_cast<float*>(state_alloc(st, (size_t) (3 * DS_RANK) * sizeof(float)));
+        if (!w1_in_vram_) {
+            st.w1_row_dev  = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_RANK * sizeof(float)));
+            st.w1_row_host = reinterpret_cast<float*>(state_host_alloc(st, (size_t) DS_RANK * sizeof(float)));
+        }
+        st.ds_ctl_dev      = reinterpret_cast<DSControl*>(state_alloc(st, sizeof(DSControl)));
+        st.argmax_part_val = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_ARGMAX_BLOCKS * sizeof(float)));
+        st.argmax_part_idx = reinterpret_cast<int*>(state_alloc(st, (size_t) DS_ARGMAX_BLOCKS * sizeof(int)));
+        st.argmax_part_sum = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_ARGMAX_BLOCKS * sizeof(float)));
+        st.argmax_out_dev  = reinterpret_cast<DSArgmaxOut*>(state_alloc(st, sizeof(DSArgmaxOut)));
+        st.topk_vals       = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_TOP64_N * sizeof(float)));
+        st.topk_ids        = reinterpret_cast<int*>(state_alloc(st, (size_t) DS_TOP64_N * sizeof(int)));
+        st.pen_tok         = reinterpret_cast<int*>(state_alloc(st, (size_t) INK_PEN_MAX_UNIQUE * sizeof(int)));
+        st.pen_cnt         = reinterpret_cast<int*>(state_alloc(st, (size_t) INK_PEN_MAX_UNIQUE * sizeof(int)));
+        st.ring_tag        = reinterpret_cast<unsigned*>(state_alloc(st, sizeof(unsigned)));
         ck(cudaMemset(st.ring_tag, 0, sizeof(unsigned)), "memset ring_tag");
+
+        // Pinned host staging for overlapped multi-GPU H2D/D2H
+        st.ds_ctl_host     = reinterpret_cast<DSControl*>(state_host_alloc(st, sizeof(DSControl)));
+        st.anchor_emb_host = reinterpret_cast<float*>(state_host_alloc(st, (size_t) N_EMB * sizeof(float)));
+        st.argmax_out_host = reinterpret_cast<DSArgmaxOut*>(state_host_alloc(st, sizeof(DSArgmaxOut)));
+        st.topk_vals_host  = reinterpret_cast<float*>(state_host_alloc(st, (size_t) DS_TOP64_N * sizeof(float)));
+        st.topk_ids_host   = reinterpret_cast<int*>(state_host_alloc(st, (size_t) DS_TOP64_N * sizeof(int)));
+
+        if (c == 0) {
+            ck(cudaEventCreate(&st.ev_body0), "create ev_body0");
+            ck(cudaEventCreate(&st.ev_body1), "create ev_body1");
+            ck(cudaEventCreate(&st.ev_markov1), "create ev_markov1");
+        }
     }
 }
 
 void DSpark::free_state(std::vector<DSparkState>& states) const {
     for (size_t c = 0; c < states.size(); ++c) {
+        auto& st = states[c];
         if (c < cards_.size()) cudaSetDevice(cards_[c].dev);
-        for (void* p : states[c].dev_allocs) {
+        for (int b = 0; b <= DS_BLK_MAX; ++b) {
+            if (st.body_graphs[b]) {
+                cudaGraphExecDestroy(st.body_graphs[b]);
+                st.body_graphs[b] = nullptr;
+            }
+        }
+        if (st.markov_graph_greedy) {
+            cudaGraphExecDestroy(st.markov_graph_greedy);
+            st.markov_graph_greedy = nullptr;
+        }
+        if (st.markov_graph_topk) {
+            cudaGraphExecDestroy(st.markov_graph_topk);
+            st.markov_graph_topk = nullptr;
+        }
+        if (st.ev_body0)   { cudaEventDestroy(st.ev_body0);   st.ev_body0 = nullptr; }
+        if (st.ev_body1)   { cudaEventDestroy(st.ev_body1);   st.ev_body1 = nullptr; }
+        if (st.ev_markov1) { cudaEventDestroy(st.ev_markov1); st.ev_markov1 = nullptr; }
+        for (void* p : st.dev_allocs) {
             cudaFree(p);
         }
-        states[c].dev_allocs.clear();
+        st.dev_allocs.clear();
+        for (void* p : st.host_allocs) {
+            cudaFreeHost(p);
+        }
+        st.host_allocs.clear();
     }
     states.clear();
 }
@@ -1317,7 +1199,7 @@ void DSpark::reset_state(std::vector<DSparkState>& states, const std::vector<cud
     if ((int) states.size() != NCARD) return;
     for (int c = 0; c < NCARD; ++c) {
         ck(cudaSetDevice(cards_[c].dev), "reset_state cudaSetDevice");
-        // Zero f_rnn_ring; do NOT reset ring_tag so ring tags stay strictly monotonic across resets.
+        // Zero f_rnn_ring; do NOT reset ring_tag so ring tags stay strictly monotonic across resets (Mistake #29).
         ck(cudaMemsetAsync(states[c].f_rnn_ring, 0, 64ull * N_EMB * sizeof(float), streams[c]),
            "reset f_rnn_ring");
     }
@@ -1332,6 +1214,167 @@ void DSpark::lookup_w1_host(int token_id, float* out_256) const {
         std::memcpy(out_256, row, DS_RANK * sizeof(float));
     } else {
         throw std::runtime_error("dspark: unsupported markov_w1 type");
+    }
+}
+
+void DSpark::capture_body_graph(const InklingModel& target, std::vector<DSparkState>& states,
+                                const std::vector<cudaStream_t>& streams, int B, bool use_ring_f32) const {
+    const int n_pred = B - 1;
+    for (int c = 0; c < NCARD; ++c) {
+        const auto& dc = cards_[c];
+        const auto& tc = target.card(c);
+        auto& st = states[c];
+        cudaStream_t s = streams[c];
+        ck(cudaSetDevice(dc.dev), "cap body setdev");
+        ck(cudaStreamSynchronize(s), "cap body pre-sync");
+
+        if (st.body_graphs[B]) {
+            cudaGraphExecDestroy(st.body_graphs[B]);
+            st.body_graphs[B] = nullptr;
+        }
+
+        ck(cudaStreamBeginCapture(s, cudaStreamCaptureModeRelaxed), "cap body begin");
+#if INK_NCARD > 1
+        k_ds_inc_tag<<<1, 32, 0, s>>>(st.ring_tag);
+#endif
+        ck(cudaMemcpyAsync(st.hidden + N_EMB, dc.mask_embd,
+                           (size_t) n_pred * N_EMB * sizeof(float), cudaMemcpyDeviceToDevice, s),
+           "cap body mask_embd");
+
+        for (int l = 0; l < DS_NL; ++l) {
+            const auto& L = dc.layers[l];
+            // Mistake #29: preserve (l > 0) ? st.bo_buf : nullptr so Layer 0 & Layer 1 FFN residuals add cleanly!
+            k_ds_res_rms_norm_q8<<<B, 256, 0, s>>>(
+                st.hidden, (l > 0) ? st.bo_buf : nullptr, L.attn_norm, nullptr, st.xq, st.xd, eps_);
+
+            launch_gemm_q8s(L.wq, st.xq, st.xd, st.q_buf, B, s);
+            launch_gemm_q8s(L.wk, st.xq, st.xd, st.k_buf, B, s);
+            launch_gemm_q8s(L.wv, st.xq, st.xd, st.v_buf, B, s);
+
+            k_ds_qk_norm_rope<<<dim3(NQ_CARD + NKV_CARD, B), HD, 0, s>>>(
+                st.q_buf, st.k_buf, L.q_norm, L.k_norm, 0, &st.ds_ctl_dev->pos0, eps_);
+
+            k_ds_attn<<<dim3(NKV_CARD, B), 256, 0, s>>>(
+                st.q_buf, st.k_cache[l], st.v_cache[l], st.k_buf, st.v_buf,
+                st.att_out, 0, &st.ds_ctl_dev->pos0, B, st.kv_cap[l], L.is_swa);
+
+            k_ds_f32_to_q8<<<dim3((Q_DIM_CARD / 32 + 7) / 8, B), 256, 0, s>>>(
+                st.att_out, st.xq, st.xd, Q_DIM_CARD);
+
+            launch_gemm_q8s(L.wo, st.xq, st.xd, st.bo_buf, B, s);
+            ring_allreduce(tc.ring, st.bo_buf, B, st.ring_tag,
+                           DS_RING_CALL_BASE + 2 * l, use_ring_f32, s);
+
+            k_ds_res_rms_norm_q8<<<B, 256, 0, s>>>(
+                st.hidden, st.bo_buf, L.ffn_norm, nullptr, st.xq, st.xd, eps_);
+
+            launch_gemm_q8s(L.wgate, st.xq, st.xd, st.gate_buf, B, s);
+            launch_gemm_q8s(L.wup, st.xq, st.xd, st.up_buf, B, s);
+
+            k_ds_swiglu_q8<<<dim3((DS_FF_CARD / 32 + 7) / 8, B), 256, 0, s>>>(
+                st.gate_buf, st.up_buf, st.xq, st.xd, DS_FF_CARD);
+
+            launch_gemm_q8s(L.wdown, st.xq, st.xd, st.bo_buf, B, s);
+            ring_allreduce(tc.ring, st.bo_buf, B, st.ring_tag,
+                           DS_RING_CALL_BASE + 2 * l + 1, use_ring_f32, s);
+        }
+
+        // Layer 2 FFN residual add + output_norm -> norm_buf[0..B-1] + Split-Q8
+        k_ds_res_rms_norm_q8<<<B, 256, 0, s>>>(
+            st.hidden, st.bo_buf, dc.out_norm, st.norm_buf, st.xq, st.xd, eps_);
+
+        // Project rows 1..B-1 into base_logits + 1 * dc.n_vocab
+        launch_target_lm_head(
+            tc.lm_head, dc.n_vocab,
+            st.norm_buf + N_EMB,
+            st.xq + N_EMB,
+            st.xd + (N_EMB / 32),
+            st.base_logits + (size_t) dc.n_vocab,
+            n_pred, s);
+
+        // Zero RNN state before Markov chain
+        k_ds_zero_f32<<<1, DS_RANK, 0, s>>>(st.rnn_state, DS_RANK);
+
+        cudaGraph_t gr = nullptr;
+        ck(cudaStreamEndCapture(s, &gr), "cap body end");
+        ck(cudaGraphInstantiate(&st.body_graphs[B], gr, nullptr, nullptr, 0), "cap body instantiate");
+        cudaGraphDestroy(gr);
+        st.body_graph_ring_f32 = use_ring_f32;
+    }
+}
+
+void DSpark::capture_markov_graph(std::vector<DSparkState>& states,
+                                  const std::vector<cudaStream_t>& streams, bool greedy) const {
+    if (!w1_in_vram_) return;
+    for (int c = 0; c < NCARD; ++c) {
+        const auto& dc = cards_[c];
+        auto& st = states[c];
+        cudaStream_t s = streams[c];
+        ck(cudaSetDevice(dc.dev), "cap markov setdev");
+        ck(cudaStreamSynchronize(s), "cap markov pre-sync");
+
+        cudaGraphExec_t& dst = greedy ? st.markov_graph_greedy : st.markov_graph_topk;
+        if (dst) {
+            cudaGraphExecDestroy(dst);
+            dst = nullptr;
+        }
+
+        ck(cudaStreamBeginCapture(s, cudaStreamCaptureModeRelaxed), "cap markov begin");
+
+        ds_detail::k_ds_w1_pack_joint_q8<<<DS_JOINT_IN / 256, 256, 0, s>>>(
+            st.rnn_state, dc.markov_w1_dev, st.norm_buf, st.f_rnn_ring,
+            st.ds_ctl_dev, st.xq, st.xd);
+
+        launch_gemm_q8s(dc.joint_proj, st.xq, st.xd, st.joint_out, 1, s);
+
+        k_ds_gru_step_q8<<<1, 256, 0, s>>>(
+            st.joint_out, dc.joint_bias, st.rnn_state, st.xq, st.xd);
+
+        k_ds_markov_w2_softcap<<<(dc.n_vocab + 31) / 32, 256, 0, s>>>(
+            dc.markov_w2.q8s, dc.markov_w2_b, st.xq, st.xd,
+            st.base_logits, dc.n_vocab, softcap_, st.ds_ctl_dev);
+
+        if (greedy) {
+            ds_detail::k_ds_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, s>>>(
+                st.base_logits, dc.n_vocab, st.ds_ctl_dev,
+                st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum);
+            ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, s>>>(
+                st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum,
+                dc.n_vocab, dc.vocab0, st.argmax_out_dev);
+            ck(cudaMemcpyAsync(st.argmax_out_host, st.argmax_out_dev, sizeof(DSArgmaxOut),
+                               cudaMemcpyDeviceToHost, s), "cap markov argmax d2h");
+        } else {
+            ds_detail::k_ds_radix_top64<<<1, 512, 0, s>>>(
+                st.base_logits, dc.n_vocab, dc.vocab0, st.ds_ctl_dev,
+                st.topk_vals, st.topk_ids);
+            ck(cudaMemcpyAsync(st.topk_vals_host, st.topk_vals, (size_t) DS_TOP64_N * sizeof(float),
+                               cudaMemcpyDeviceToHost, s), "cap markov top64 vals d2h");
+            ck(cudaMemcpyAsync(st.topk_ids_host, st.topk_ids, (size_t) DS_TOP64_N * sizeof(int),
+                               cudaMemcpyDeviceToHost, s), "cap markov top64 ids d2h");
+        }
+
+        cudaGraph_t gr = nullptr;
+        ck(cudaStreamEndCapture(s, &gr), "cap markov end");
+        ck(cudaGraphInstantiate(&dst, gr, nullptr, nullptr, 0), "cap markov instantiate");
+        cudaGraphDestroy(gr);
+    }
+}
+
+void DSpark::warm_graphs(const InklingModel& target, std::vector<DSparkState>& states,
+                         const std::vector<cudaStream_t>& streams, int block_size) const {
+    if (!opts_.cuda_graphs || (int) states.size() != NCARD) return;
+    const int B = (block_size >= 2 && block_size <= block_size_) ? block_size : block_size_;
+    const bool use_ring_f32 = env_flag("INK_RING_F32", false);
+    if (states[0].body_graphs[B] == nullptr || states[0].body_graph_ring_f32 != use_ring_f32) {
+        capture_body_graph(target, states, streams, B, use_ring_f32);
+    }
+    if (w1_in_vram_) {
+        if (states[0].markov_graph_greedy == nullptr) {
+            capture_markov_graph(states, streams, true);
+        }
+        if (states[0].markov_graph_topk == nullptr) {
+            capture_markov_graph(states, streams, false);
+        }
     }
 }
 
@@ -1376,52 +1419,60 @@ void DSpark::inject(const InklingModel& target, std::vector<DSparkState>& states
     }
 }
 
-// Sparse GPU penalty pass on DSpark per-card logits slice before argmax / top-64.
-static __global__ void __launch_bounds__(256) k_ds_apply_pen(
-    float* __restrict__ logits, int n_vocab, int vocab0,
-    const int* __restrict__ pen_tok, const int* __restrict__ pen_cnt, int n_pen,
-    float repeat, float freq, float present) {
-    const int i = blockIdx.x * 256 + threadIdx.x;
-    if (i >= n_pen) return;
-    const int loc = pen_tok[i] - vocab0;
-    const int cnt = pen_cnt[i];
-    if (loc < 0 || loc >= n_vocab || cnt <= 0) return;
-    float l = logits[loc];
-    l = (l <= 0.0f) ? (l * repeat) : (l / repeat);
-    logits[loc] = l - (float) cnt * freq - present;
-}
-
 void DSpark::draft(const InklingModel& target, std::vector<DSparkState>& states,
                    const std::vector<cudaStream_t>& streams, int pos0, int anchor_tok,
                    int block_size, std::vector<int>& out_drafts,
-                   float temp, uint64_t* rng_state) const {
+                   float temp, uint64_t* rng_state,
+                   const DSparkStopCfg* stop_opt,
+                   DSparkTrace* trace_opt) const {
     SamplingParams sp;
     sp.temp = temp;
     sp.top_p = 1.0f;
-    sp.top_k = 64;
+    sp.top_k = DS_TOP64_N;
     std::vector<Dist> unused_q;
     draft_dist(target, states, streams, pos0, anchor_tok, block_size, sp, nullptr,
-               out_drafts, unused_q, rng_state);
+               out_drafts, unused_q, rng_state, stop_opt, trace_opt);
 }
 
 void DSpark::draft_dist(const InklingModel& target, std::vector<DSparkState>& states,
                         const std::vector<cudaStream_t>& streams, int pos0, int anchor_tok,
                         int block_size, const SamplingParams& sp, const PenaltyRow* pen_opt,
                         std::vector<int>& out_drafts, std::vector<Dist>& out_q_dists,
-                        uint64_t* rng_state) const {
+                        uint64_t* rng_state,
+                        const DSparkStopCfg* stop_opt,
+                        DSparkTrace* trace_opt) const {
     out_drafts.clear();
     out_q_dists.clear();
     const int B = std::min(block_size, std::min(block_size_, DS_BLK_MAX));
     if (B < 2) return;
 
+    const DSparkStopCfg& stop = stop_opt ? *stop_opt : opts_.stop;
+    const bool early_stop = (stop.p_min > 0.0f || stop.p_cum_min > 0.0f);
+    const bool greedy_mode = (sp.temp <= 0.0f);
     const bool use_ring_f32 = env_flag("INK_RING_F32", false);
     const int n_pen = (pen_opt != nullptr)
         ? std::min((int) pen_opt->tokens.size(), INK_PEN_MAX_UNIQUE)
         : 0;
+    const bool use_body_graph = opts_.cuda_graphs;
+    const bool use_markov_graph = opts_.cuda_graphs && w1_in_vram_ && (n_pen == 0);
+    const bool do_trace = (trace_opt != nullptr && states[0].ev_body0 != nullptr);
 
-    // 1. Build anchor embedding using raw target token_embd + DSpark token_embd_norm.
-    float anchor_emb[N_EMB];
+    // Ensure required CUDA graphs are captured before launching any stream work
+    if (use_body_graph &&
+        (states[0].body_graphs[B] == nullptr || states[0].body_graph_ring_f32 != use_ring_f32)) {
+        capture_body_graph(target, states, streams, B, use_ring_f32);
+    }
+    if (use_markov_graph) {
+        if (greedy_mode && states[0].markov_graph_greedy == nullptr) {
+            capture_markov_graph(states, streams, true);
+        } else if (!greedy_mode && states[0].markov_graph_topk == nullptr) {
+            capture_markov_graph(states, streams, false);
+        }
+    }
+
+    // 1. Build anchor embedding directly into pinned anchor_emb_host[0] using raw target token_embd + DSpark tok_norm.
     {
+        float* anchor_emb = states[0].anchor_emb_host;
         const Tensor& te = target.gguf().t("token_embd.weight");
         int tid = anchor_tok;
         if (tid < 0 || tid >= N_VOCAB_PAD) tid = 0;
@@ -1442,22 +1493,36 @@ void DSpark::draft_dist(const InklingModel& target, std::vector<DSparkState>& st
             const float inv = 1.0f / std::sqrt((float) (ss / (double) N_EMB) + eps_);
             for (int i = 0; i < N_EMB; ++i) anchor_emb[i] = anchor_emb[i] * inv * nw[i];
         }
+        for (int c = 1; c < NCARD; ++c) {
+            std::memcpy(states[c].anchor_emb_host, anchor_emb, N_EMB * sizeof(float));
+        }
     }
 
-    // Upload row 0 = anchor_emb, rows 1..B-1 = mask_embd[0..B-2], bump ring_tag on all cards.
+    const int f_rnn_slot = (pos0 > 0) ? ((pos0 - 1) & 63) : 0;
+    const int n_pred = B - 1;
+
+    if (do_trace) {
+        ck(cudaSetDevice(cards_[0].dev), "trace body0 setdev");
+        ck(cudaEventRecord(states[0].ev_body0, streams[0]), "trace ev_body0");
+    }
+
+    // Upload pinned 9 KB anchor_emb + 20 B ds_ctl (plus optional penalties) to all cards.
     for (int c = 0; c < NCARD; ++c) {
         const auto& dc = cards_[c];
         auto& st = states[c];
         cudaStream_t s = streams[c];
         ck(cudaSetDevice(dc.dev), "draft setup cudaSetDevice");
-        if constexpr (NCARD > 1) {
-            k_ds_inc_tag<<<1, 32, 0, s>>>(st.ring_tag);
-        }
-        ck(cudaMemcpyAsync(st.hidden, anchor_emb, N_EMB * sizeof(float), cudaMemcpyHostToDevice, s),
-           "draft upload anchor");
-        ck(cudaMemcpyAsync(st.hidden + N_EMB, dc.mask_embd,
-                           (size_t) (B - 1) * N_EMB * sizeof(float), cudaMemcpyDeviceToDevice, s),
-           "draft copy mask_embd");
+
+        st.ds_ctl_host->pos0       = pos0;
+        st.ds_ctl_host->step_i     = 1;
+        st.ds_ctl_host->prev_tok   = anchor_tok;
+        st.ds_ctl_host->f_rnn_slot = f_rnn_slot;
+        st.ds_ctl_host->reserved   = 0;
+
+        ck(cudaMemcpyAsync(st.hidden, st.anchor_emb_host, N_EMB * sizeof(float),
+                           cudaMemcpyHostToDevice, s), "draft upload anchor");
+        ck(cudaMemcpyAsync(st.ds_ctl_dev, st.ds_ctl_host, sizeof(DSControl),
+                           cudaMemcpyHostToDevice, s), "draft upload ds_ctl");
         if (n_pen > 0) {
             ck(cudaMemcpyAsync(st.pen_tok, pen_opt->tokens.data(), (size_t) n_pen * sizeof(int),
                                cudaMemcpyHostToDevice, s), "draft upload pen_tok");
@@ -1466,171 +1531,242 @@ void DSpark::draft_dist(const InklingModel& target, std::vector<DSparkState>& st
         }
     }
 
-    // 2. Run 3 transformer layers (interleaved across cards so ring_allreduce sees zero launch skew).
-    for (int l = 0; l < DS_NL; ++l) {
-        // Attention block up to wo AllReduce
+    // 2+3. Run 3-layer DSpark transformer + out_norm + target lm_head + rnn_state zero.
+    if (use_body_graph) {
+        // Launch all cards back-to-back in 1 cudaGraphLaunch/card for minimal ring skew
+        for (int c = 0; c < NCARD; ++c) {
+            ck(cudaSetDevice(cards_[c].dev), "draft body graph setdev");
+            ck(cudaGraphLaunch(states[c].body_graphs[B], streams[c]), "draft body graph launch");
+        }
+    } else {
+        // Eager fallback (interleaved across cards so ring_allreduce sees zero launch skew)
         for (int c = 0; c < NCARD; ++c) {
             const auto& dc = cards_[c];
-            const auto& L = dc.layers[l];
             auto& st = states[c];
             cudaStream_t s = streams[c];
-            ck(cudaSetDevice(dc.dev), "draft attn cudaSetDevice");
-
-            k_ds_res_rms_norm_q8<<<B, 256, 0, s>>>(
-                st.hidden, (l > 0) ? st.bo_buf : nullptr, L.attn_norm, nullptr, st.xq, st.xd, eps_);
-
-            launch_gemm_q8s(L.wq, st.xq, st.xd, st.q_buf, B, s);
-            launch_gemm_q8s(L.wk, st.xq, st.xd, st.k_buf, B, s);
-            launch_gemm_q8s(L.wv, st.xq, st.xd, st.v_buf, B, s);
-
-            k_ds_qk_norm_rope<<<dim3(NQ_CARD + NKV_CARD, B), HD, 0, s>>>(
-                st.q_buf, st.k_buf, L.q_norm, L.k_norm, pos0, eps_);
-
-            k_ds_attn<<<dim3(NKV_CARD, B), 256, 0, s>>>(
-                st.q_buf, st.k_cache[l], st.v_cache[l], st.k_buf, st.v_buf,
-                st.att_out, pos0, B, st.kv_cap[l], L.is_swa);
-
-            k_ds_f32_to_q8<<<dim3((Q_DIM_CARD / 32 + 7) / 8, B), 256, 0, s>>>(
-                st.att_out, st.xq, st.xd, Q_DIM_CARD);
-
-            launch_gemm_q8s(L.wo, st.xq, st.xd, st.bo_buf, B, s);
-            ring_allreduce(target.card(c).ring, st.bo_buf, B, st.ring_tag,
-                           DS_RING_CALL_BASE + 2 * l, use_ring_f32, s);
+            ck(cudaSetDevice(dc.dev), "draft eager setup setdev");
+#if INK_NCARD > 1
+            k_ds_inc_tag<<<1, 32, 0, s>>>(st.ring_tag);
+#endif
+            ck(cudaMemcpyAsync(st.hidden + N_EMB, dc.mask_embd,
+                               (size_t) n_pred * N_EMB * sizeof(float), cudaMemcpyDeviceToDevice, s),
+               "draft copy mask_embd");
         }
 
-        // Residual add + FFN block up to wdown AllReduce
+        for (int l = 0; l < DS_NL; ++l) {
+            for (int c = 0; c < NCARD; ++c) {
+                const auto& dc = cards_[c];
+                const auto& L = dc.layers[l];
+                auto& st = states[c];
+                cudaStream_t s = streams[c];
+                ck(cudaSetDevice(dc.dev), "draft attn cudaSetDevice");
+
+                // Mistake #29: preserve (l > 0) ? st.bo_buf : nullptr!
+                k_ds_res_rms_norm_q8<<<B, 256, 0, s>>>(
+                    st.hidden, (l > 0) ? st.bo_buf : nullptr, L.attn_norm, nullptr, st.xq, st.xd, eps_);
+
+                launch_gemm_q8s(L.wq, st.xq, st.xd, st.q_buf, B, s);
+                launch_gemm_q8s(L.wk, st.xq, st.xd, st.k_buf, B, s);
+                launch_gemm_q8s(L.wv, st.xq, st.xd, st.v_buf, B, s);
+
+                k_ds_qk_norm_rope<<<dim3(NQ_CARD + NKV_CARD, B), HD, 0, s>>>(
+                    st.q_buf, st.k_buf, L.q_norm, L.k_norm, pos0, nullptr, eps_);
+
+                k_ds_attn<<<dim3(NKV_CARD, B), 256, 0, s>>>(
+                    st.q_buf, st.k_cache[l], st.v_cache[l], st.k_buf, st.v_buf,
+                    st.att_out, pos0, nullptr, B, st.kv_cap[l], L.is_swa);
+
+                k_ds_f32_to_q8<<<dim3((Q_DIM_CARD / 32 + 7) / 8, B), 256, 0, s>>>(
+                    st.att_out, st.xq, st.xd, Q_DIM_CARD);
+
+                launch_gemm_q8s(L.wo, st.xq, st.xd, st.bo_buf, B, s);
+                ring_allreduce(target.card(c).ring, st.bo_buf, B, st.ring_tag,
+                               DS_RING_CALL_BASE + 2 * l, use_ring_f32, s);
+            }
+
+            for (int c = 0; c < NCARD; ++c) {
+                const auto& dc = cards_[c];
+                const auto& L = dc.layers[l];
+                auto& st = states[c];
+                cudaStream_t s = streams[c];
+                ck(cudaSetDevice(dc.dev), "draft ffn cudaSetDevice");
+
+                k_ds_res_rms_norm_q8<<<B, 256, 0, s>>>(
+                    st.hidden, st.bo_buf, L.ffn_norm, nullptr, st.xq, st.xd, eps_);
+
+                launch_gemm_q8s(L.wgate, st.xq, st.xd, st.gate_buf, B, s);
+                launch_gemm_q8s(L.wup, st.xq, st.xd, st.up_buf, B, s);
+
+                k_ds_swiglu_q8<<<dim3((DS_FF_CARD / 32 + 7) / 8, B), 256, 0, s>>>(
+                    st.gate_buf, st.up_buf, st.xq, st.xd, DS_FF_CARD);
+
+                launch_gemm_q8s(L.wdown, st.xq, st.xd, st.bo_buf, B, s);
+                ring_allreduce(target.card(c).ring, st.bo_buf, B, st.ring_tag,
+                               DS_RING_CALL_BASE + 2 * l + 1, use_ring_f32, s);
+            }
+        }
+
         for (int c = 0; c < NCARD; ++c) {
             const auto& dc = cards_[c];
-            const auto& L = dc.layers[l];
+            const auto& tc = target.card(c);
             auto& st = states[c];
             cudaStream_t s = streams[c];
-            ck(cudaSetDevice(dc.dev), "draft ffn cudaSetDevice");
+            ck(cudaSetDevice(dc.dev), "draft lm_head cudaSetDevice");
 
             k_ds_res_rms_norm_q8<<<B, 256, 0, s>>>(
-                st.hidden, st.bo_buf, L.ffn_norm, nullptr, st.xq, st.xd, eps_);
+                st.hidden, st.bo_buf, dc.out_norm, st.norm_buf, st.xq, st.xd, eps_);
 
-            launch_gemm_q8s(L.wgate, st.xq, st.xd, st.gate_buf, B, s);
-            launch_gemm_q8s(L.wup, st.xq, st.xd, st.up_buf, B, s);
+            launch_target_lm_head(
+                tc.lm_head, dc.n_vocab,
+                st.norm_buf + N_EMB,
+                st.xq + N_EMB,
+                st.xd + (N_EMB / 32),
+                st.base_logits + (size_t) dc.n_vocab,
+                n_pred, s);
 
-            k_ds_swiglu_q8<<<dim3((DS_FF_CARD / 32 + 7) / 8, B), 256, 0, s>>>(
-                st.gate_buf, st.up_buf, st.xq, st.xd, DS_FF_CARD);
-
-            launch_gemm_q8s(L.wdown, st.xq, st.xd, st.bo_buf, B, s);
-            ring_allreduce(target.card(c).ring, st.bo_buf, B, st.ring_tag,
-                           DS_RING_CALL_BASE + 2 * l + 1, use_ring_f32, s);
+            k_ds_zero_f32<<<1, DS_RANK, 0, s>>>(st.rnn_state, DS_RANK);
         }
     }
 
-    // 3. Final residual add + output_norm -> norm_buf[0..B-1], then base_logits[1..B-1] via target.lm_head (NO softcap yet!).
-    const int n_pred = B - 1;
-    for (int c = 0; c < NCARD; ++c) {
-        const auto& dc = cards_[c];
-        const auto& tc = target.card(c);
-        auto& st = states[c];
-        cudaStream_t s = streams[c];
-        ck(cudaSetDevice(dc.dev), "draft lm_head cudaSetDevice");
-
-        k_ds_res_rms_norm_q8<<<B, 256, 0, s>>>(
-            st.hidden, st.bo_buf, dc.out_norm, st.norm_buf, st.xq, st.xd, eps_);
-
-        // Project rows 1..B-1 into base_logits + 1 * dc.n_vocab (row 0 is unused anchor).
-        launch_target_lm_head(
-            tc.lm_head, dc.n_vocab,
-            st.norm_buf + N_EMB,
-            st.xq + N_EMB,
-            st.xd + (N_EMB / 32),
-            st.base_logits + (size_t) dc.n_vocab,
-            n_pred, s);
-
-        // Zero RNN state before Markov chain
-        ck(cudaMemsetAsync(st.rnn_state, 0, (size_t) DS_RANK * sizeof(float), s), "zero rnn_state");
+    if (do_trace) {
+        ck(cudaSetDevice(cards_[0].dev), "trace body1 setdev");
+        ck(cudaEventRecord(states[0].ev_body1, streams[0]), "trace ev_body1");
     }
 
-    // 4. RNN Markov Chain for i = 1 .. B - 1 (sample_from_anchor = false).
-    const int f_rnn_slot = (pos0 > 0) ? ((pos0 - 1) & 63) : 0;
+    // 4. RNN Markov Chain for i = 1 .. B - 1 (m = 0 .. B - 2) with optional adaptive early-stop.
     int prev = anchor_tok;
     uint64_t local_rng = rng_state ? *rng_state : 0x9e3779b97f4a7c15ULL;
-    float w1_host[DS_RANK];
+    double p_cum = 1.0;
+    int markov_steps_run = 0;
     out_drafts.reserve((size_t) n_pred);
     out_q_dists.reserve((size_t) n_pred);
 
     for (int i = 1; i < B; ++i) {
-        lookup_w1_host(prev, w1_host);
+        const int m = i - 1;
+        ++markov_steps_run;
 
-        for (int c = 0; c < NCARD; ++c) {
-            const auto& dc = cards_[c];
-            auto& st = states[c];
-            cudaStream_t s = streams[c];
-            ck(cudaSetDevice(dc.dev), "draft markov cudaSetDevice");
-
-            ck(cudaMemcpyAsync(st.w1_row_dev, w1_host, DS_RANK * sizeof(float),
-                               cudaMemcpyHostToDevice, s), "upload w1_prev");
-
-            const float* hidden_i = st.norm_buf + (size_t) i * N_EMB;
-            const float* f_rnn = st.f_rnn_ring + (size_t) f_rnn_slot * N_EMB;
-            k_ds_pack_joint_q8<<<DS_JOINT_IN / 256, 256, 0, s>>>(
-                st.rnn_state, st.w1_row_dev, hidden_i, f_rnn, st.xq, st.xd);
-
-            launch_gemm_q8s(dc.joint_proj, st.xq, st.xd, st.joint_out, 1, s);
-
-            k_ds_gru_step_q8<<<1, 256, 0, s>>>(
-                st.joint_out, dc.joint_bias, st.rnn_state, st.xq, st.xd);
-
-            float* col_i = st.base_logits + (size_t) i * dc.n_vocab;
-            k_ds_markov_w2_softcap<<<(dc.n_vocab + 31) / 32, 256, 0, s>>>(
-                dc.markov_w2.q8s, dc.markov_w2_b, st.xq, st.xd, col_i, dc.n_vocab, softcap_);
-
-            if (n_pen > 0) {
-                k_ds_apply_pen<<<(n_pen + 255) / 256, 256, 0, s>>>(
-                    col_i, dc.n_vocab, dc.vocab0, st.pen_tok, st.pen_cnt, n_pen,
-                    pen_opt->repeat, pen_opt->freq, pen_opt->present);
+        if (use_markov_graph) {
+            // 1 cudaGraphLaunch per card (includes w1_pack_joint -> joint_proj -> gru -> markov_w2_softcap -> argmax/top64 -> pinned D2H)
+            for (int c = 0; c < NCARD; ++c) {
+                const auto& dc = cards_[c];
+                auto& st = states[c];
+                cudaStream_t s = streams[c];
+                ck(cudaSetDevice(dc.dev), "draft markov graph setdev");
+                if (i > 1) {
+                    st.ds_ctl_host->step_i   = i;
+                    st.ds_ctl_host->prev_tok = prev;
+                    ck(cudaMemcpyAsync(st.ds_ctl_dev, st.ds_ctl_host, sizeof(DSControl),
+                                       cudaMemcpyHostToDevice, s), "markov ctl h2d");
+                }
+                cudaGraphExec_t g_mk = greedy_mode ? st.markov_graph_greedy : st.markov_graph_topk;
+                ck(cudaGraphLaunch(g_mk, s), "draft markov graph launch");
+            }
+        } else {
+            // Eager fallback (used when markov_w1_dev == nullptr, n_pen > 0, or !cuda_graphs)
+            if (!w1_in_vram_) {
+                lookup_w1_host(prev, states[0].w1_row_host);
+                for (int c = 1; c < NCARD; ++c) {
+                    std::memcpy(states[c].w1_row_host, states[0].w1_row_host, DS_RANK * sizeof(float));
+                }
             }
 
-            if (sp.temp <= 0.0f) {
-                k_ds_argmax<<<1, 256, 0, s>>>(col_i, dc.n_vocab, st.best_val, st.best_idx);
-            } else {
-                k_ds_top64<<<1, 256, 0, s>>>(col_i, dc.n_vocab, dc.vocab0, st.topk_vals, st.topk_ids);
+            for (int c = 0; c < NCARD; ++c) {
+                const auto& dc = cards_[c];
+                auto& st = states[c];
+                cudaStream_t s = streams[c];
+                ck(cudaSetDevice(dc.dev), "draft markov eager setdev");
+
+                if (dc.markov_w1_dev != nullptr) {
+                    if (i > 1) {
+                        st.ds_ctl_host->step_i   = i;
+                        st.ds_ctl_host->prev_tok = prev;
+                        ck(cudaMemcpyAsync(st.ds_ctl_dev, st.ds_ctl_host, sizeof(DSControl),
+                                           cudaMemcpyHostToDevice, s), "markov eager ctl h2d");
+                    }
+                    ds_detail::k_ds_w1_pack_joint_q8<<<DS_JOINT_IN / 256, 256, 0, s>>>(
+                        st.rnn_state, dc.markov_w1_dev, st.norm_buf, st.f_rnn_ring,
+                        st.ds_ctl_dev, st.xq, st.xd);
+                } else {
+                    ck(cudaMemcpyAsync(st.w1_row_dev, st.w1_row_host, DS_RANK * sizeof(float),
+                                       cudaMemcpyHostToDevice, s), "upload w1_prev");
+                    const float* hidden_i = st.norm_buf + (size_t) i * N_EMB;
+                    const float* f_rnn = st.f_rnn_ring + (size_t) f_rnn_slot * N_EMB;
+                    ds_detail::k_ds_pack_joint_q8<<<DS_JOINT_IN / 256, 256, 0, s>>>(
+                        st.rnn_state, st.w1_row_dev, hidden_i, f_rnn, st.xq, st.xd);
+                }
+
+                launch_gemm_q8s(dc.joint_proj, st.xq, st.xd, st.joint_out, 1, s);
+
+                k_ds_gru_step_q8<<<1, 256, 0, s>>>(
+                    st.joint_out, dc.joint_bias, st.rnn_state, st.xq, st.xd);
+
+                float* col_i = st.base_logits + (size_t) i * dc.n_vocab;
+                k_ds_markov_w2_softcap<<<(dc.n_vocab + 31) / 32, 256, 0, s>>>(
+                    dc.markov_w2.q8s, dc.markov_w2_b, st.xq, st.xd, col_i, dc.n_vocab, softcap_, nullptr);
+
+                if (n_pen > 0) {
+                    k_ds_apply_pen<<<(n_pen + 255) / 256, 256, 0, s>>>(
+                        col_i, dc.n_vocab, dc.vocab0, st.pen_tok, st.pen_cnt, n_pen,
+                        pen_opt->repeat, pen_opt->freq, pen_opt->present);
+                }
+
+                if (greedy_mode) {
+                    ds_detail::k_ds_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, s>>>(
+                        col_i, dc.n_vocab, nullptr,
+                        st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum);
+                    ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, s>>>(
+                        st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum,
+                        dc.n_vocab, dc.vocab0, st.argmax_out_dev);
+                    ck(cudaMemcpyAsync(st.argmax_out_host, st.argmax_out_dev, sizeof(DSArgmaxOut),
+                                       cudaMemcpyDeviceToHost, s), "argmax_prob d2h");
+                } else {
+                    ds_detail::k_ds_radix_top64<<<1, 512, 0, s>>>(
+                        col_i, dc.n_vocab, dc.vocab0, nullptr, st.topk_vals, st.topk_ids);
+                    ck(cudaMemcpyAsync(st.topk_vals_host, st.topk_vals, (size_t) DS_TOP64_N * sizeof(float),
+                                       cudaMemcpyDeviceToHost, s), "top64 vals d2h");
+                    ck(cudaMemcpyAsync(st.topk_ids_host, st.topk_ids, (size_t) DS_TOP64_N * sizeof(int),
+                                       cudaMemcpyDeviceToHost, s), "top64 ids d2h");
+                }
             }
         }
 
+        // Overlapped multi-GPU sync: all cards already have their pinned D2H enqueued!
+        for (int c = 0; c < NCARD; ++c) {
+            ck(cudaSetDevice(cards_[c].dev), "draft markov sync setdev");
+            ck(cudaStreamSynchronize(streams[c]), "draft markov sync");
+        }
+
         int next_tok = 0;
+        double p_step = 1.0;
         Dist q_i;
-        if (sp.temp <= 0.0f) {
+        if (greedy_mode) {
             float global_best_v = -std::numeric_limits<float>::infinity();
             int global_best_id = 0;
             for (int c = 0; c < NCARD; ++c) {
-                const auto& dc = cards_[c];
-                auto& st = states[c];
-                float lv = -std::numeric_limits<float>::infinity();
-                int li = 0;
-                ck(cudaSetDevice(dc.dev), "draft argmax D2H setdev");
-                ck(cudaMemcpyAsync(&lv, st.best_val, sizeof(float), cudaMemcpyDeviceToHost, streams[c]),
-                   "argmax val D2H");
-                ck(cudaMemcpyAsync(&li, st.best_idx, sizeof(int), cudaMemcpyDeviceToHost, streams[c]),
-                   "argmax idx D2H");
-                ck(cudaStreamSynchronize(streams[c]), "argmax sync");
-                const int gid = dc.vocab0 + li;
-                if (lv > global_best_v || (lv == global_best_v && gid < global_best_id)) {
-                    global_best_v = lv;
-                    global_best_id = gid;
+                const DSArgmaxOut r = *states[c].argmax_out_host;
+                if (r.val > global_best_v || (r.val == global_best_v && r.idx < global_best_id)) {
+                    global_best_v = r.val;
+                    global_best_id = r.idx;
+                }
+            }
+            double Z = 0.0;
+            if (std::isfinite(global_best_v)) {
+                for (int c = 0; c < NCARD; ++c) {
+                    const DSArgmaxOut r = *states[c].argmax_out_host;
+                    if (r.sum_exp > 0.0f && std::isfinite(r.val)) {
+                        Z += (double) r.sum_exp * std::exp((double) r.val - (double) global_best_v);
+                    }
                 }
             }
             next_tok = global_best_id;
+            p_step = (Z > 0.0 && std::isfinite(Z)) ? std::min(1.0, std::max(0.0, 1.0 / Z)) : 1.0;
         } else {
             std::vector<Cand> cands;
-            cands.reserve((size_t) NCARD * 64);
-            float h_vals[64];
-            int h_ids[64];
+            cands.reserve((size_t) NCARD * DS_TOP64_N);
             for (int c = 0; c < NCARD; ++c) {
-                const auto& dc = cards_[c];
-                auto& st = states[c];
-                ck(cudaSetDevice(dc.dev), "draft top64 D2H setdev");
-                ck(cudaMemcpyAsync(h_vals, st.topk_vals, 64 * sizeof(float), cudaMemcpyDeviceToHost, streams[c]),
-                   "top64 vals D2H");
-                ck(cudaMemcpyAsync(h_ids, st.topk_ids, 64 * sizeof(int), cudaMemcpyDeviceToHost, streams[c]),
-                   "top64 ids D2H");
-                ck(cudaStreamSynchronize(streams[c]), "top64 sync");
-                for (int k = 0; k < 64; ++k) {
+                const float* h_vals = states[c].topk_vals_host;
+                const int* h_ids = states[c].topk_ids_host;
+                for (int k = 0; k < DS_TOP64_N; ++k) {
                     if (std::isfinite(h_vals[k]) && h_ids[k] >= 0 && h_ids[k] < N_VOCAB_UNPAD) {
                         cands.push_back({h_vals[k], h_ids[k]});
                     }
@@ -1639,14 +1775,37 @@ void DSpark::draft_dist(const InklingModel& target, std::vector<DSparkState>& st
             std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
                 return (a.val != b.val) ? (a.val > b.val) : (a.id < b.id);
             });
-            if (cands.size() > 64) cands.resize(64);
+            if (cands.size() > (size_t) DS_TOP64_N) cands.resize((size_t) DS_TOP64_N);
             q_i = make_dist(cands, sp);
             next_tok = draw_dist(q_i, local_rng);
+            p_step = q_i.prob(next_tok);
+        }
+
+        if (early_stop) {
+            p_cum *= p_step;
+            if (m >= stop.min_drafts &&
+                ((stop.p_min > 0.0f && p_step < (double) stop.p_min) ||
+                 (stop.p_cum_min > 0.0f && p_cum < (double) stop.p_cum_min))) {
+                break;
+            }
         }
 
         out_drafts.push_back(next_tok);
         out_q_dists.push_back(std::move(q_i));
         prev = next_tok;
+    }
+
+    if (do_trace) {
+        ck(cudaSetDevice(cards_[0].dev), "trace markov1 setdev");
+        ck(cudaEventRecord(states[0].ev_markov1, streams[0]), "trace ev_markov1");
+        ck(cudaEventSynchronize(states[0].ev_markov1), "trace sync");
+        float b_ms = 0.0f, m_ms = 0.0f;
+        ck(cudaEventElapsedTime(&b_ms, states[0].ev_body0, states[0].ev_body1), "trace body_ms");
+        ck(cudaEventElapsedTime(&m_ms, states[0].ev_body1, states[0].ev_markov1), "trace markov_ms");
+        trace_opt->body_ms += (double) b_ms;
+        trace_opt->markov_ms += (double) m_ms;
+        trace_opt->rounds += 1;
+        trace_opt->markov_steps += markov_steps_run;
     }
 
     if (rng_state) *rng_state = local_rng;

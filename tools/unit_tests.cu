@@ -32,6 +32,8 @@
 #include "../src/peer_ring.cuh"
 #include "../src/sampler.hpp"
 #include "../src/sm61_ops.cuh"
+#define INK_DSPARK_KERNELS_IMPL
+#include "../src/dspark.hpp"
 
 using namespace ink;
 
@@ -1667,6 +1669,313 @@ void test_topk_and_sampler() {
     ck(cudaStreamDestroy(st), "destroy topk stream");
 }
 
+void test_dspark_kernels() {
+    std::printf("\n--- [6] Pure-Pascal sm_61 DSpark Stage 1+2 Kernels (argmax_prob, radix_top64, w1_pack_joint_q8) ---\n");
+    ck(cudaSetDevice(0), "dspark test setdev");
+    cudaStream_t st = nullptr;
+    ck(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking), "dspark test stream");
+
+    Rng rng(0xd5a20001ULL);
+
+    // 6a. k_ds_argmax_prob (32x256 + 1x32 finalize): exact argmax, sum_exp, tie-break, ctl_opt & 2-shard full-200K softmax
+    {
+        const int n0 = 100512;
+        const int n1 = N_VOCAB_UNPAD - n0;  // 99546
+        const int n_rows = 4;
+        std::vector<float> h_logits((size_t) n_rows * (size_t) n0);
+        for (int r = 0; r < n_rows; ++r) {
+            for (int j = 0; j < n0; ++j) {
+                h_logits[(size_t) r * n0 + j] = rng.uniform(-12.0f, 12.0f);
+            }
+        }
+        // Row 3: tie-break + -INFINITY test
+        h_logits[(size_t) 3 * n0 + 50000] = 15.25f;
+        h_logits[(size_t) 3 * n0 + 1234]  = 15.25f;
+        h_logits[(size_t) 3 * n0 + 99999] = 15.25f;
+        h_logits[(size_t) 3 * n0 + 7]     = -INFINITY;
+        h_logits[(size_t) 3 * n0 + 42]    = -INFINITY;
+
+        float *d_logits = nullptr, *d_pv = nullptr, *d_ps = nullptr;
+        int* d_pi = nullptr;
+        DSArgmaxOut* d_out = nullptr;
+        DSControl* d_ctl = nullptr;
+        ck(cudaMalloc(&d_logits, h_logits.size() * sizeof(float)), "ds m logits");
+        ck(cudaMalloc(&d_pv, DS_ARGMAX_BLOCKS * sizeof(float)), "ds m pv");
+        ck(cudaMalloc(&d_pi, DS_ARGMAX_BLOCKS * sizeof(int)), "ds m pi");
+        ck(cudaMalloc(&d_ps, DS_ARGMAX_BLOCKS * sizeof(float)), "ds m ps");
+        ck(cudaMalloc(&d_out, sizeof(DSArgmaxOut)), "ds m out");
+        ck(cudaMalloc(&d_ctl, sizeof(DSControl)), "ds m ctl");
+        ck(cudaMemcpy(d_logits, h_logits.data(), h_logits.size() * sizeof(float), cudaMemcpyHostToDevice), "ds c logits");
+
+        // Test 1: row 0 with ctl_opt == nullptr, vocab0 = 100029
+        const int v0_test = 100029;
+        ds_detail::k_ds_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, st>>>(
+            d_logits, n0, nullptr, d_pv, d_pi, d_ps);
+        ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, st>>>(d_pv, d_pi, d_ps, n0, v0_test, d_out);
+        DSArgmaxOut got0{};
+        ck(cudaMemcpyAsync(&got0, d_out, sizeof(DSArgmaxOut), cudaMemcpyDeviceToHost, st), "ds d2h out0");
+        ck(cudaStreamSynchronize(st), "ds sync out0");
+
+        float ref_max = -INFINITY;
+        int ref_idx = 0;
+        for (int j = 0; j < n0; ++j) {
+            const float v = h_logits[j];
+            if (v > ref_max || (v == ref_max && j < ref_idx)) { ref_max = v; ref_idx = j; }
+        }
+        double ref_sum = 0.0;
+        for (int j = 0; j < n0; ++j) ref_sum += std::exp((double) h_logits[j] - (double) ref_max);
+        const double rel_err0 = std::abs((double) got0.sum_exp - ref_sum) / std::max(1.0, ref_sum);
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "idx=%d(ref=%d) dv=%.2e rel_sum=%.2e",
+                      got0.idx, v0_test + ref_idx, std::abs(got0.val - ref_max), rel_err0);
+        report("k_ds_argmax_prob 100K exact argmax + sum_exp",
+               got0.idx == v0_test + ref_idx && std::abs(got0.val - ref_max) < 1e-6f && rel_err0 < 1e-4, buf);
+
+        // Test 2: row 3 via ctl_opt->step_i = 3 (tie-break + -INF safety)
+        DSControl h_ctl{0, 3, 0, 0, 0};
+        ck(cudaMemcpy(d_ctl, &h_ctl, sizeof(DSControl), cudaMemcpyHostToDevice), "ds c ctl3");
+        ds_detail::k_ds_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, st>>>(
+            d_logits, n0, d_ctl, d_pv, d_pi, d_ps);
+        ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, st>>>(d_pv, d_pi, d_ps, n0, 0, d_out);
+        DSArgmaxOut got3{};
+        ck(cudaMemcpyAsync(&got3, d_out, sizeof(DSArgmaxOut), cudaMemcpyDeviceToHost, st), "ds d2h out3");
+        ck(cudaStreamSynchronize(st), "ds sync out3");
+
+        double ref_sum3 = 0.0;
+        for (int j = 0; j < n0; ++j) {
+            const float v = h_logits[(size_t) 3 * n0 + j];
+            if (std::isfinite(v)) ref_sum3 += std::exp((double) v - 15.25);
+        }
+        const double rel_err3 = std::abs((double) got3.sum_exp - ref_sum3) / std::max(1.0, ref_sum3);
+        std::snprintf(buf, sizeof buf, "idx=%d(ref=1234) val=%.2f rel_sum=%.2e", got3.idx, got3.val, rel_err3);
+        report("k_ds_argmax_prob tie-break + -INF + ctl_opt",
+               got3.idx == 1234 && got3.val == 15.25f && rel_err3 < 1e-4, buf);
+
+        // Test 3: 2-shard full 200,058-vocab softmax p_step = 1.0 / Z merge
+        std::vector<float> full_v(N_VOCAB_UNPAD);
+        for (int j = 0; j < N_VOCAB_UNPAD; ++j) full_v[j] = rng.uniform(-10.0f, 10.0f);
+        full_v[150000] = 14.5f;  // sharp winner on shard 1
+        float* d_full = nullptr;
+        ck(cudaMalloc(&d_full, full_v.size() * sizeof(float)), "ds m full");
+        ck(cudaMemcpy(d_full, full_v.data(), full_v.size() * sizeof(float), cudaMemcpyHostToDevice), "ds c full");
+
+        DSArgmaxOut sh_out[2]{};
+        ds_detail::k_ds_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, st>>>(d_full, n0, nullptr, d_pv, d_pi, d_ps);
+        ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, st>>>(d_pv, d_pi, d_ps, n0, 0, d_out);
+        ck(cudaMemcpyAsync(&sh_out[0], d_out, sizeof(DSArgmaxOut), cudaMemcpyDeviceToHost, st), "ds d2h sh0");
+        ds_detail::k_ds_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, st>>>(d_full + n0, n1, nullptr, d_pv, d_pi, d_ps);
+        ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, st>>>(d_pv, d_pi, d_ps, n1, n0, d_out);
+        ck(cudaMemcpyAsync(&sh_out[1], d_out, sizeof(DSArgmaxOut), cudaMemcpyDeviceToHost, st), "ds d2h sh1");
+        ck(cudaStreamSynchronize(st), "ds sync full");
+
+        float gm = sh_out[0].val;
+        int gid = sh_out[0].idx;
+        if (sh_out[1].val > gm || (sh_out[1].val == gm && sh_out[1].idx < gid)) {
+            gm = sh_out[1].val;
+            gid = sh_out[1].idx;
+        }
+        const double Z_got = (double) sh_out[0].sum_exp * std::exp((double) sh_out[0].val - (double) gm)
+                           + (double) sh_out[1].sum_exp * std::exp((double) sh_out[1].val - (double) gm);
+        const double p_got = 1.0 / Z_got;
+
+        double Z_ref = 0.0;
+        for (int j = 0; j < N_VOCAB_UNPAD; ++j) Z_ref += std::exp((double) full_v[j] - 14.5);
+        const double p_ref = 1.0 / Z_ref;
+        const double dp = std::abs(p_got - p_ref);
+        std::snprintf(buf, sizeof buf, "id=%d p_got=%.6f p_ref=%.6f dp=%.2e", gid, p_got, p_ref, dp);
+        report("k_ds_argmax_prob 2-shard full-200K p_step=1/Z",
+               gid == 150000 && dp < 1e-5, buf);
+
+        cudaFree(d_full); cudaFree(d_logits); cudaFree(d_pv); cudaFree(d_pi);
+        cudaFree(d_ps); cudaFree(d_out); cudaFree(d_ctl);
+    }
+
+    // 6b. k_ds_radix_top64: 100K exact sorted top-64, wide-tie (>256 tied) + ctl_opt, and small vocab (<64)
+    {
+        const int n_vocab = 100029;
+        const int vocab0 = 100029;
+        const int n_rows = 3;
+        std::vector<float> h_logits((size_t) n_rows * (size_t) n_vocab);
+        for (int r = 0; r < n_rows; ++r) {
+            for (int j = 0; j < n_vocab; ++j) {
+                h_logits[(size_t) r * n_vocab + j] = rng.uniform(-15.0f, 15.0f);
+            }
+        }
+        // Row 2: 12 strictly higher + 400 wide-tied at 10.0f
+        for (int j = 0; j < 400; ++j) h_logits[(size_t) 2 * n_vocab + 500 + j * 13] = 10.0f;
+        for (int j = 0; j < 12; ++j)  h_logits[(size_t) 2 * n_vocab + 10000 + j * 7] = 12.0f + (float) (j % 3);
+
+        float *d_logits = nullptr, *d_ov = nullptr;
+        int* d_oi = nullptr;
+        DSControl* d_ctl = nullptr;
+        ck(cudaMalloc(&d_logits, h_logits.size() * sizeof(float)), "ds t64 m l");
+        ck(cudaMalloc(&d_ov, DS_TOP64_N * sizeof(float)), "ds t64 m ov");
+        ck(cudaMalloc(&d_oi, DS_TOP64_N * sizeof(int)), "ds t64 m oi");
+        ck(cudaMalloc(&d_ctl, sizeof(DSControl)), "ds t64 m ctl");
+        ck(cudaMemcpy(d_logits, h_logits.data(), h_logits.size() * sizeof(float), cudaMemcpyHostToDevice), "ds t64 c l");
+
+        auto check_top64_row = [&](int row, bool use_ctl, const char* label) {
+            if (use_ctl) {
+                DSControl hc{0, row, 0, 0, 0};
+                ck(cudaMemcpy(d_ctl, &hc, sizeof(DSControl), cudaMemcpyHostToDevice), "ds t64 c ctl");
+                ds_detail::k_ds_radix_top64<<<1, 512, 0, st>>>(d_logits, n_vocab, vocab0, d_ctl, d_ov, d_oi);
+            } else {
+                ds_detail::k_ds_radix_top64<<<1, 512, 0, st>>>(
+                    d_logits + (size_t) row * n_vocab, n_vocab, vocab0, nullptr, d_ov, d_oi);
+            }
+            float gv[DS_TOP64_N];
+            int gi[DS_TOP64_N];
+            ck(cudaMemcpyAsync(gv, d_ov, sizeof(gv), cudaMemcpyDeviceToHost, st), "ds t64 d2h v");
+            ck(cudaMemcpyAsync(gi, d_oi, sizeof(gi), cudaMemcpyDeviceToHost, st), "ds t64 d2h i");
+            ck(cudaStreamSynchronize(st), "ds t64 sync");
+
+            std::vector<Cand> ref_c;
+            ref_c.reserve(n_vocab);
+            for (int j = 0; j < n_vocab; ++j) ref_c.push_back({h_logits[(size_t) row * n_vocab + j], vocab0 + j});
+            std::sort(ref_c.begin(), ref_c.end(), [](const Cand& a, const Cand& b) {
+                return (a.val != b.val) ? (a.val > b.val) : (a.id < b.id);
+            });
+            int mism = 0;
+            double max_dv = 0.0;
+            for (int k = 0; k < DS_TOP64_N; ++k) {
+                if (gi[k] != ref_c[k].id) ++mism;
+                max_dv = std::max(max_dv, std::abs((double) gv[k] - (double) ref_c[k].val));
+            }
+            char buf[96];
+            std::snprintf(buf, sizeof buf, "mismatches=%d max_dv=%.2e", mism, max_dv);
+            report(label, mism == 0 && max_dv == 0.0, buf);
+        };
+
+        check_top64_row(0, false, "k_ds_radix_top64 100K exact sorted top-64");
+        check_top64_row(2, true,  "k_ds_radix_top64 wide-tie (400 tied) + ctl_opt");
+
+        // Small vocab (< 64) sentinel test
+        const int n_small = 37;
+        ds_detail::k_ds_radix_top64<<<1, 512, 0, st>>>(d_logits, n_small, 500, nullptr, d_ov, d_oi);
+        float gv_s[DS_TOP64_N];
+        int gi_s[DS_TOP64_N];
+        ck(cudaMemcpyAsync(gv_s, d_ov, sizeof(gv_s), cudaMemcpyDeviceToHost, st), "ds t64s d2h v");
+        ck(cudaMemcpyAsync(gi_s, d_oi, sizeof(gi_s), cudaMemcpyDeviceToHost, st), "ds t64s d2h i");
+        ck(cudaStreamSynchronize(st), "ds t64s sync");
+        std::vector<Cand> ref_s;
+        for (int j = 0; j < n_small; ++j) ref_s.push_back({h_logits[j], 500 + j});
+        std::sort(ref_s.begin(), ref_s.end(), [](const Cand& a, const Cand& b) {
+            return (a.val != b.val) ? (a.val > b.val) : (a.id < b.id);
+        });
+        int mism_s = 0;
+        for (int k = 0; k < DS_TOP64_N; ++k) {
+            if (k < n_small) {
+                if (gi_s[k] != ref_s[k].id || gv_s[k] != ref_s[k].val) ++mism_s;
+            } else {
+                if (gi_s[k] != -1 || !std::isinf(gv_s[k]) || gv_s[k] > 0.0f) ++mism_s;
+            }
+        }
+        char buf_s[64];
+        std::snprintf(buf_s, sizeof buf_s, "n=%d mismatches=%d", n_small, mism_s);
+        report("k_ds_radix_top64 small vocab (<64) sentinels", mism_s == 0, buf_s);
+
+        cudaFree(d_logits); cudaFree(d_ov); cudaFree(d_oi); cudaFree(d_ctl);
+    }
+
+    // 6c. k_ds_w1_pack_joint_q8: exact bit-for-bit match vs host Q8_0 dequant + k_ds_pack_joint_q8
+    {
+        const int n_toks = 1024;
+        const size_t row_bytes = (size_t) (DS_RANK / 32) * 34;  // 272 B
+        std::vector<uint8_t> h_w1_q8((size_t) n_toks * row_bytes);
+        for (int tok = 0; tok < n_toks; ++tok) {
+            for (int b = 0; b < DS_RANK / 32; ++b) {
+                uint8_t* bp = h_w1_q8.data() + (size_t) tok * row_bytes + (size_t) b * 34;
+                const uint16_t d16 = f32_to_f16(rng.uniform(0.001f, 0.05f));
+                std::memcpy(bp, &d16, 2);
+                int8_t* qs = reinterpret_cast<int8_t*>(bp + 2);
+                for (int j = 0; j < 32; ++j) qs[j] = (int8_t) ((int) (rng.next_u32() % 255u) - 127);
+            }
+        }
+
+        std::vector<float> h_rnn(DS_RANK);
+        std::vector<float> h_norm((size_t) DS_BLK_MAX * N_EMB);
+        std::vector<float> h_frnn(64ull * N_EMB);
+        for (float& x : h_rnn)  x = rng.uniform(-2.0f, 2.0f);
+        for (float& x : h_norm) x = rng.uniform(-2.0f, 2.0f);
+        for (float& x : h_frnn) x = rng.uniform(-2.0f, 2.0f);
+
+        uint8_t* d_w1_q8 = nullptr;
+        float *d_rnn = nullptr, *d_norm = nullptr, *d_frnn = nullptr, *d_w1_f32 = nullptr;
+        int8_t *d_xq_ref = nullptr, *d_xq_got = nullptr;
+        float *d_xd_ref = nullptr, *d_xd_got = nullptr;
+        DSControl* d_ctl = nullptr;
+        ck(cudaMalloc(&d_w1_q8, h_w1_q8.size()), "ds w1 m q8");
+        ck(cudaMalloc(&d_rnn, h_rnn.size() * sizeof(float)), "ds w1 m rnn");
+        ck(cudaMalloc(&d_norm, h_norm.size() * sizeof(float)), "ds w1 m norm");
+        ck(cudaMalloc(&d_frnn, h_frnn.size() * sizeof(float)), "ds w1 m frnn");
+        ck(cudaMalloc(&d_w1_f32, DS_RANK * sizeof(float)), "ds w1 m f32");
+        ck(cudaMalloc(&d_xq_ref, DS_JOINT_IN), "ds w1 m xqr");
+        ck(cudaMalloc(&d_xd_ref, (DS_JOINT_IN / 32) * sizeof(float)), "ds w1 m xdr");
+        ck(cudaMalloc(&d_xq_got, DS_JOINT_IN), "ds w1 m xqg");
+        ck(cudaMalloc(&d_xd_got, (DS_JOINT_IN / 32) * sizeof(float)), "ds w1 m xdg");
+        ck(cudaMalloc(&d_ctl, sizeof(DSControl)), "ds w1 m ctl");
+
+        ck(cudaMemcpy(d_w1_q8, h_w1_q8.data(), h_w1_q8.size(), cudaMemcpyHostToDevice), "ds w1 c q8");
+        ck(cudaMemcpy(d_rnn, h_rnn.data(), h_rnn.size() * sizeof(float), cudaMemcpyHostToDevice), "ds w1 c rnn");
+        ck(cudaMemcpy(d_norm, h_norm.data(), h_norm.size() * sizeof(float), cudaMemcpyHostToDevice), "ds w1 c norm");
+        ck(cudaMemcpy(d_frnn, h_frnn.data(), h_frnn.size() * sizeof(float), cudaMemcpyHostToDevice), "ds w1 c frnn");
+
+        const int cases[3][3] = {{1, 0, 0}, {4, 777, 19}, {7, 1023, 63}};
+        int total_q_mism = 0;
+        double max_d_err = 0.0;
+        for (int tc = 0; tc < 3; ++tc) {
+            const int step_i = cases[tc][0];
+            const int prev_tok = cases[tc][1];
+            const int f_slot = cases[tc][2];
+
+            // Host Q8_0 dequant + k_ds_pack_joint_q8 reference
+            float h_w1_f32[DS_RANK];
+            for (int b = 0; b < DS_RANK / 32; ++b) {
+                const uint8_t* bp = h_w1_q8.data() + (size_t) prev_tok * row_bytes + (size_t) b * 34;
+                uint16_t d16;
+                std::memcpy(&d16, bp, 2);
+                const float dw = f16_to_f32(d16);
+                const int8_t* qs = reinterpret_cast<const int8_t*>(bp + 2);
+                for (int j = 0; j < 32; ++j) h_w1_f32[b * 32 + j] = dw * (float) qs[j];
+            }
+            ck(cudaMemcpy(d_w1_f32, h_w1_f32, sizeof(h_w1_f32), cudaMemcpyHostToDevice), "ds w1 c f32");
+            ds_detail::k_ds_pack_joint_q8<<<DS_JOINT_IN / 256, 256, 0, st>>>(
+                d_rnn, d_w1_f32, d_norm + (size_t) step_i * N_EMB,
+                d_frnn + (size_t) f_slot * N_EMB, d_xq_ref, d_xd_ref);
+
+            // Fused VRAM k_ds_w1_pack_joint_q8 candidate
+            DSControl hc{42, step_i, prev_tok, f_slot, 0};
+            ck(cudaMemcpy(d_ctl, &hc, sizeof(DSControl), cudaMemcpyHostToDevice), "ds w1 c ctl");
+            ds_detail::k_ds_w1_pack_joint_q8<<<DS_JOINT_IN / 256, 256, 0, st>>>(
+                d_rnn, d_w1_q8, d_norm, d_frnn, d_ctl, d_xq_got, d_xd_got);
+
+            std::vector<int8_t> xq_ref(DS_JOINT_IN), xq_got(DS_JOINT_IN);
+            std::vector<float> xd_ref(DS_JOINT_IN / 32), xd_got(DS_JOINT_IN / 32);
+            ck(cudaMemcpyAsync(xq_ref.data(), d_xq_ref, DS_JOINT_IN, cudaMemcpyDeviceToHost, st), "ds w1 d2h xqr");
+            ck(cudaMemcpyAsync(xd_ref.data(), d_xd_ref, xd_ref.size() * sizeof(float), cudaMemcpyDeviceToHost, st), "ds w1 d2h xdr");
+            ck(cudaMemcpyAsync(xq_got.data(), d_xq_got, DS_JOINT_IN, cudaMemcpyDeviceToHost, st), "ds w1 d2h xqg");
+            ck(cudaMemcpyAsync(xd_got.data(), d_xd_got, xd_got.size() * sizeof(float), cudaMemcpyDeviceToHost, st), "ds w1 d2h xdg");
+            ck(cudaStreamSynchronize(st), "ds w1 sync");
+
+            for (int i = 0; i < DS_JOINT_IN; ++i) {
+                if (xq_got[i] != xq_ref[i]) ++total_q_mism;
+            }
+            for (int b = 0; b < DS_JOINT_IN / 32; ++b) {
+                max_d_err = std::max(max_d_err, std::abs((double) xd_got[b] - (double) xd_ref[b]));
+            }
+        }
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "cases=3 xq_mism=%d max_xd_err=%.2e", total_q_mism, max_d_err);
+        report("k_ds_w1_pack_joint_q8 bit-exact vs host dequant+pack",
+               total_q_mism == 0 && max_d_err == 0.0, buf);
+
+        cudaFree(d_w1_q8); cudaFree(d_rnn); cudaFree(d_norm); cudaFree(d_frnn); cudaFree(d_w1_f32);
+        cudaFree(d_xq_ref); cudaFree(d_xd_ref); cudaFree(d_xq_got); cudaFree(d_xd_got); cudaFree(d_ctl);
+    }
+
+    ck(cudaStreamDestroy(st), "destroy dspark test stream");
+}
+
 }  // namespace
 
 int main() {
@@ -1676,6 +1985,7 @@ int main() {
     test_attention();
     test_moe();
     test_topk_and_sampler();
+    test_dspark_kernels();
     std::printf("=== SUMMARY: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }
