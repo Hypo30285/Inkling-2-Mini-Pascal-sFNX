@@ -195,6 +195,17 @@ int main() {
                 if (json_has(line, "dspark_graphs")) {
                     dsopts.cuda_graphs = json_bool(line, "dspark_graphs", dsopts.cuda_graphs);
                 }
+                if (json_has(line, "fasthead")) {
+                    dsopts.fasthead_k = std::max(0, (int) json_num(line, "fasthead", dsopts.fasthead_k));
+                } else if (json_has(line, "dspark_fasthead")) {
+                    dsopts.fasthead_k = std::max(0, (int) json_num(line, "dspark_fasthead", dsopts.fasthead_k));
+                }
+                if (json_has(line, "vhead_6p2")) {
+                    mopts.vhead_6p2 = json_bool(line, "vhead_6p2", true) ? 1 : 0;
+                }
+                if (dsopts.fasthead_k > 0) {
+                    mopts.vhead_clusters = true;
+                }
 
                 engine.reset();
                 dspark.reset();
@@ -330,8 +341,10 @@ int main() {
                     engine->prefill(pre);
                 }
                 const int first_pos = engine->pos();
-                engine->verify({last_tok});
-                const int tok0 = engine->sample_row(0, active_sp(in_think), history, rng);
+                const auto first_sp = active_sp(in_think);
+                const bool first_skip_head = (first_sp.temp > 0.0f) || ink::has_penalties(first_sp);
+                engine->verify({last_tok}, first_skip_head);
+                const int tok0 = engine->sample_row(0, first_sp, history, rng);
                 engine->commit(1);
                 if (use_dspark) engine->dspark_inject(1, first_pos);
                 const auto t_pp1 = std::chrono::steady_clock::now();
@@ -372,7 +385,7 @@ int main() {
                     if (!cur_tok_committed) close_win.push_back(cur_tok);
                     close_win.push_back(ink::TOK_END_MESSAGE);
                     close_win.push_back(ink::TOK_MESSAGE_MODEL);
-                    engine->verify(close_win);
+                    engine->verify(close_win, /*skip_head=*/true);
                     engine->commit((int) close_win.size());
                     if (use_dspark) engine->dspark_inject((int) close_win.size(), p_now);
 
@@ -396,7 +409,8 @@ int main() {
 
                     const auto cur_sp = active_sp(in_think);
                     if (!use_dspark) {
-                        engine->verify({cur_tok});
+                        const bool skip_h = (cur_sp.temp > 0.0f) || ink::has_penalties(cur_sp);
+                        engine->verify({cur_tok}, skip_h);
                         const int nxt = engine->sample_row(0, cur_sp, history, rng);
                         engine->commit(1);
                         if (nxt == ink::TOK_EOS && in_think && !saw_text_channel && !closed_once &&
@@ -411,7 +425,8 @@ int main() {
                         const int p0 = engine->pos();
                         const int max_blk = std::min(blk, std::min(8, engine->max_ctx() - p0 - 1));
                         if (max_blk < 2) {
-                            engine->verify({cur_tok});
+                            const bool skip_h = (cur_sp.temp > 0.0f) || ink::has_penalties(cur_sp);
+                            engine->verify({cur_tok}, skip_h);
                             const int nxt = engine->sample_row(0, cur_sp, history, rng);
                             engine->commit(1);
                             if (use_dspark) engine->dspark_inject(1, p0);
@@ -437,26 +452,28 @@ int main() {
                         for (int d : drafts) win.push_back(d);
                         draft_proposed += (long long) drafts.size();
 
-                        const auto greedy = engine->verify(win);
-                        const int T = (int) win.size();
-
-                        // Use zero-copy device argmax fast path when unpenalized and greedy:
-                        //   - In answer phase (!in_think && ans_temp <= 0 && !penalize), skip top_tokens()
-                        //     unless TOK_CONTENT_THINK appears in drafts or greedy with think_temp > 0.
-                        bool flip_to_stoch_think = false;
+                        // Determine BEFORE verify() if top_tokens() is definitely needed (e.g. T_think=0.6 or penalties)
+                        // so 6+2 LM head runs ONCE per round (skip_head=true -> vhead_top_tokens_6p2 only), not twice!
+                        bool draft_has_think = false;
                         if (!in_think && ans_temp <= 0.0f && !penalize && think_temp > 0.0f) {
                             for (int tok : drafts) {
-                                if (tok == ink::TOK_CONTENT_THINK) { flip_to_stoch_think = true; break; }
-                            }
-                            if (!flip_to_stoch_think) {
-                                for (int tok : greedy) {
-                                    if (tok == ink::TOK_CONTENT_THINK) { flip_to_stoch_think = true; break; }
-                                }
+                                if (tok == ink::TOK_CONTENT_THINK) { draft_has_think = true; break; }
                             }
                         }
-                        const bool need_topk = penalize
+                        const bool known_need_topk = penalize
                             || (in_think ? (think_temp > 0.0f || ans_temp > 0.0f)
-                                         : (ans_temp > 0.0f || flip_to_stoch_think));
+                                         : (ans_temp > 0.0f || draft_has_think));
+
+                        const auto greedy = engine->verify(win, known_need_topk);
+                        const int T = (int) win.size();
+
+                        bool flip_to_stoch_think = draft_has_think;
+                        if (!known_need_topk && !in_think && ans_temp <= 0.0f && !penalize && think_temp > 0.0f) {
+                            for (int tok : greedy) {
+                                if (tok == ink::TOK_CONTENT_THINK) { flip_to_stoch_think = true; break; }
+                            }
+                        }
+                        const bool need_topk = known_need_topk || flip_to_stoch_think;
                         std::vector<std::vector<ink::Cand>> top_cands;
                         if (need_topk) {
                             std::vector<ink::PenaltyRow> pens;

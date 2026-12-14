@@ -1233,6 +1233,12 @@ void DSpark::init_state(std::vector<DSparkState>& states, int max_ctx) const {
         st.xd       = reinterpret_cast<float*>(state_alloc(st, (xq_elems / 32) * sizeof(float)));
 
         st.base_logits     = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_BLK_MAX * dc.n_vocab * sizeof(float)));
+        if (opts_.fasthead_k > 0) {
+            st.fh_cent_scores = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_BLK_MAX * DS_FH_MAX_CLUST * sizeof(float)));
+            st.fh_cand_idx    = reinterpret_cast<int32_t*>(state_alloc(st, (size_t) DS_BLK_MAX * dc.n_vocab * sizeof(int32_t)));
+            st.fh_cand_cnt    = reinterpret_cast<uint32_t*>(state_alloc(st, (size_t) DS_BLK_MAX * sizeof(uint32_t)));
+            ck(cudaMemset(st.fh_cand_cnt, 0, (size_t) DS_BLK_MAX * sizeof(uint32_t)), "memset fh_cand_cnt");
+        }
         st.rnn_state       = reinterpret_cast<float*>(state_alloc(st, (size_t) DS_RANK * sizeof(float)));
         st.joint_out       = reinterpret_cast<float*>(state_alloc(st, (size_t) (3 * DS_RANK) * sizeof(float)));
         if (!w1_in_vram_) {
@@ -1387,14 +1393,38 @@ void DSpark::capture_body_graph(const InklingModel& target, std::vector<DSparkSt
         k_ds_res_rms_norm_q8<<<B, 256, 0, s>>>(
             st.hidden, st.bo_buf, dc.out_norm, st.norm_buf, st.xq, st.xd, eps_);
 
-        // Project rows 1..B-1 into base_logits + 1 * dc.n_vocab
-        launch_target_lm_head(
-            tc.lm_head, dc.n_vocab,
-            st.norm_buf + N_EMB,
-            st.xq + N_EMB,
-            st.xd + (N_EMB / 32),
-            st.base_logits + (size_t) dc.n_vocab,
-            n_pred, s);
+        // Project rows 1..B-1 into base_logits + 1 * dc.n_vocab (6+2 exact, 6+2 clustered FASTHEAD, or legacy Q8S/Q6_K)
+        if (tc.lm_head_6p2.hi != nullptr) {
+            if (opts_.fasthead_k > 0) {
+                if (!tc.out_cent_f16 || !tc.out_cluster_off ||
+                    tc.out_n_clusters <= 0 || tc.out_n_clusters > DS_FH_MAX_CLUST) {
+                    throw std::runtime_error(
+                        "dspark: --fasthead / INK_DS_FASTHEAD requires INK_VHEAD_6P2=1 and VHead clusters");
+                }
+                vhead_ds_fast_base_6p2(
+                    tc.lm_head_6p2, tc.out_cent_f16, tc.out_cluster_off, tc.out_n_clusters,
+                    std::min(opts_.fasthead_k, tc.out_n_clusters),
+                    st.xq + N_EMB, st.xd + (N_EMB / 32), n_pred, dc.n_vocab,
+                    st.fh_cent_scores, st.base_logits + (size_t) dc.n_vocab,
+                    st.fh_cand_idx + (size_t) dc.n_vocab, st.fh_cand_cnt + 1, s);
+            } else {
+                vhead_all_logits_6p2(
+                    tc.lm_head_6p2, st.xq + N_EMB, st.xd + (N_EMB / 32),
+                    st.base_logits + (size_t) dc.n_vocab, n_pred, dc.n_vocab, s);
+            }
+        } else {
+            if (opts_.fasthead_k > 0) {
+                throw std::runtime_error(
+                    "dspark: --fasthead / INK_DS_FASTHEAD requires INK_VHEAD_6P2=1 and VHead clusters");
+            }
+            launch_target_lm_head(
+                tc.lm_head, dc.n_vocab,
+                st.norm_buf + N_EMB,
+                st.xq + N_EMB,
+                st.xd + (N_EMB / 32),
+                st.base_logits + (size_t) dc.n_vocab,
+                n_pred, s);
+        }
 
         // Zero RNN state before Markov chain
         k_ds_zero_f32<<<1, DS_RANK, 0, s>>>(st.rnn_state, DS_RANK);
@@ -1434,27 +1464,55 @@ void DSpark::capture_markov_graph(std::vector<DSparkState>& states,
         k_ds_gru_step_q8<<<1, 256, 0, s>>>(
             st.joint_out, dc.joint_bias, st.rnn_state, st.xq, st.xd);
 
-        k_ds_markov_w2_softcap<<<(dc.n_vocab + 31) / 32, 256, 0, s>>>(
-            dc.markov_w2.q8s, dc.markov_w2_b, st.xq, st.xd,
-            st.base_logits, dc.n_vocab, softcap_, st.ds_ctl_dev);
+        if (opts_.fasthead_k > 0) {
+            ds_detail::k_ds_markov_w2_cand_softcap<<<DS_FH_W2_BLOCKS, 256, 0, s>>>(
+                dc.markov_w2.q8s, dc.markov_w2_b, st.xq, st.xd,
+                st.base_logits, st.fh_cand_idx, st.fh_cand_cnt,
+                dc.n_vocab, softcap_, st.ds_ctl_dev);
 
-        if (greedy) {
-            ds_detail::k_ds_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, s>>>(
-                st.base_logits, dc.n_vocab, st.ds_ctl_dev,
-                st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum);
-            ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, s>>>(
-                st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum,
-                dc.n_vocab, dc.vocab0, st.argmax_out_dev);
-            ck(cudaMemcpyAsync(st.argmax_out_host, st.argmax_out_dev, sizeof(DSArgmaxOut),
-                               cudaMemcpyDeviceToHost, s), "cap markov argmax d2h");
+            if (greedy) {
+                ds_detail::k_ds_cand_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, s>>>(
+                    st.base_logits, st.fh_cand_idx, st.fh_cand_cnt,
+                    dc.n_vocab, st.ds_ctl_dev,
+                    st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum);
+                ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, s>>>(
+                    st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum,
+                    dc.n_vocab, dc.vocab0, st.argmax_out_dev);
+                ck(cudaMemcpyAsync(st.argmax_out_host, st.argmax_out_dev, sizeof(DSArgmaxOut),
+                                   cudaMemcpyDeviceToHost, s), "cap markov fh argmax d2h");
+            } else {
+                ds_detail::k_ds_cand_radix_top64<<<1, 512, 0, s>>>(
+                    st.base_logits, st.fh_cand_idx, st.fh_cand_cnt,
+                    dc.n_vocab, dc.vocab0, st.ds_ctl_dev,
+                    st.topk_vals, st.topk_ids);
+                ck(cudaMemcpyAsync(st.topk_vals_host, st.topk_vals, (size_t) DS_TOP64_N * sizeof(float),
+                                   cudaMemcpyDeviceToHost, s), "cap markov fh top64 vals d2h");
+                ck(cudaMemcpyAsync(st.topk_ids_host, st.topk_ids, (size_t) DS_TOP64_N * sizeof(int),
+                                   cudaMemcpyDeviceToHost, s), "cap markov fh top64 ids d2h");
+            }
         } else {
-            ds_detail::k_ds_radix_top64<<<1, 512, 0, s>>>(
-                st.base_logits, dc.n_vocab, dc.vocab0, st.ds_ctl_dev,
-                st.topk_vals, st.topk_ids);
-            ck(cudaMemcpyAsync(st.topk_vals_host, st.topk_vals, (size_t) DS_TOP64_N * sizeof(float),
-                               cudaMemcpyDeviceToHost, s), "cap markov top64 vals d2h");
-            ck(cudaMemcpyAsync(st.topk_ids_host, st.topk_ids, (size_t) DS_TOP64_N * sizeof(int),
-                               cudaMemcpyDeviceToHost, s), "cap markov top64 ids d2h");
+            k_ds_markov_w2_softcap<<<(dc.n_vocab + 31) / 32, 256, 0, s>>>(
+                dc.markov_w2.q8s, dc.markov_w2_b, st.xq, st.xd,
+                st.base_logits, dc.n_vocab, softcap_, st.ds_ctl_dev);
+
+            if (greedy) {
+                ds_detail::k_ds_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, s>>>(
+                    st.base_logits, dc.n_vocab, st.ds_ctl_dev,
+                    st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum);
+                ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, s>>>(
+                    st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum,
+                    dc.n_vocab, dc.vocab0, st.argmax_out_dev);
+                ck(cudaMemcpyAsync(st.argmax_out_host, st.argmax_out_dev, sizeof(DSArgmaxOut),
+                                   cudaMemcpyDeviceToHost, s), "cap markov argmax d2h");
+            } else {
+                ds_detail::k_ds_radix_top64<<<1, 512, 0, s>>>(
+                    st.base_logits, dc.n_vocab, dc.vocab0, st.ds_ctl_dev,
+                    st.topk_vals, st.topk_ids);
+                ck(cudaMemcpyAsync(st.topk_vals_host, st.topk_vals, (size_t) DS_TOP64_N * sizeof(float),
+                                   cudaMemcpyDeviceToHost, s), "cap markov top64 vals d2h");
+                ck(cudaMemcpyAsync(st.topk_ids_host, st.topk_ids, (size_t) DS_TOP64_N * sizeof(int),
+                                   cudaMemcpyDeviceToHost, s), "cap markov top64 ids d2h");
+            }
         }
 
         cudaGraph_t gr = nullptr;
@@ -1720,13 +1778,37 @@ void DSpark::draft_dist(const InklingModel& target, std::vector<DSparkState>& st
             k_ds_res_rms_norm_q8<<<B, 256, 0, s>>>(
                 st.hidden, st.bo_buf, dc.out_norm, st.norm_buf, st.xq, st.xd, eps_);
 
-            launch_target_lm_head(
-                tc.lm_head, dc.n_vocab,
-                st.norm_buf + N_EMB,
-                st.xq + N_EMB,
-                st.xd + (N_EMB / 32),
-                st.base_logits + (size_t) dc.n_vocab,
-                n_pred, s);
+            if (tc.lm_head_6p2.hi != nullptr) {
+                if (opts_.fasthead_k > 0) {
+                    if (!tc.out_cent_f16 || !tc.out_cluster_off ||
+                        tc.out_n_clusters <= 0 || tc.out_n_clusters > DS_FH_MAX_CLUST) {
+                        throw std::runtime_error(
+                            "dspark: --fasthead / INK_DS_FASTHEAD requires INK_VHEAD_6P2=1 and VHead clusters");
+                    }
+                    vhead_ds_fast_base_6p2(
+                        tc.lm_head_6p2, tc.out_cent_f16, tc.out_cluster_off, tc.out_n_clusters,
+                        std::min(opts_.fasthead_k, tc.out_n_clusters),
+                        st.xq + N_EMB, st.xd + (N_EMB / 32), n_pred, dc.n_vocab,
+                        st.fh_cent_scores, st.base_logits + (size_t) dc.n_vocab,
+                        st.fh_cand_idx + (size_t) dc.n_vocab, st.fh_cand_cnt + 1, s);
+                } else {
+                    vhead_all_logits_6p2(
+                        tc.lm_head_6p2, st.xq + N_EMB, st.xd + (N_EMB / 32),
+                        st.base_logits + (size_t) dc.n_vocab, n_pred, dc.n_vocab, s);
+                }
+            } else {
+                if (opts_.fasthead_k > 0) {
+                    throw std::runtime_error(
+                        "dspark: --fasthead / INK_DS_FASTHEAD requires INK_VHEAD_6P2=1 and VHead clusters");
+                }
+                launch_target_lm_head(
+                    tc.lm_head, dc.n_vocab,
+                    st.norm_buf + N_EMB,
+                    st.xq + N_EMB,
+                    st.xd + (N_EMB / 32),
+                    st.base_logits + (size_t) dc.n_vocab,
+                    n_pred, s);
+            }
 
             k_ds_zero_f32<<<1, DS_RANK, 0, s>>>(st.rnn_state, DS_RANK);
         }
@@ -1805,31 +1887,65 @@ void DSpark::draft_dist(const InklingModel& target, std::vector<DSparkState>& st
                     st.joint_out, dc.joint_bias, st.rnn_state, st.xq, st.xd);
 
                 float* col_i = st.base_logits + (size_t) i * dc.n_vocab;
-                k_ds_markov_w2_softcap<<<(dc.n_vocab + 31) / 32, 256, 0, s>>>(
-                    dc.markov_w2.q8s, dc.markov_w2_b, st.xq, st.xd, col_i, dc.n_vocab, softcap_, nullptr);
+                if (opts_.fasthead_k > 0) {
+                    const int32_t* cands_i = st.fh_cand_idx + (size_t) i * dc.n_vocab;
+                    const uint32_t* cnt_i  = st.fh_cand_cnt + i;
+                    ds_detail::k_ds_markov_w2_cand_softcap<<<DS_FH_W2_BLOCKS, 256, 0, s>>>(
+                        dc.markov_w2.q8s, dc.markov_w2_b, st.xq, st.xd,
+                        col_i, cands_i, cnt_i, dc.n_vocab, softcap_, nullptr);
 
-                if (n_pen > 0) {
-                    k_ds_apply_pen<<<(n_pen + 255) / 256, 256, 0, s>>>(
-                        col_i, dc.n_vocab, dc.vocab0, st.pen_tok, st.pen_cnt, n_pen,
-                        pen_opt->repeat, pen_opt->freq, pen_opt->present);
-                }
+                    if (n_pen > 0) {
+                        ds_detail::k_ds_cand_apply_pen<<<128, 256, 0, s>>>(
+                            col_i, cands_i, cnt_i, dc.n_vocab, dc.vocab0,
+                            st.pen_tok, st.pen_cnt, n_pen,
+                            pen_opt->repeat, pen_opt->freq, pen_opt->present);
+                    }
 
-                if (greedy_mode) {
-                    ds_detail::k_ds_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, s>>>(
-                        col_i, dc.n_vocab, nullptr,
-                        st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum);
-                    ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, s>>>(
-                        st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum,
-                        dc.n_vocab, dc.vocab0, st.argmax_out_dev);
-                    ck(cudaMemcpyAsync(st.argmax_out_host, st.argmax_out_dev, sizeof(DSArgmaxOut),
-                                       cudaMemcpyDeviceToHost, s), "argmax_prob d2h");
+                    if (greedy_mode) {
+                        ds_detail::k_ds_cand_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, s>>>(
+                            col_i, cands_i, cnt_i, dc.n_vocab, nullptr,
+                            st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum);
+                        ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, s>>>(
+                            st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum,
+                            dc.n_vocab, dc.vocab0, st.argmax_out_dev);
+                        ck(cudaMemcpyAsync(st.argmax_out_host, st.argmax_out_dev, sizeof(DSArgmaxOut),
+                                           cudaMemcpyDeviceToHost, s), "fh argmax_prob d2h");
+                    } else {
+                        ds_detail::k_ds_cand_radix_top64<<<1, 512, 0, s>>>(
+                            col_i, cands_i, cnt_i, dc.n_vocab, dc.vocab0, nullptr,
+                            st.topk_vals, st.topk_ids);
+                        ck(cudaMemcpyAsync(st.topk_vals_host, st.topk_vals, (size_t) DS_TOP64_N * sizeof(float),
+                                           cudaMemcpyDeviceToHost, s), "fh top64 vals d2h");
+                        ck(cudaMemcpyAsync(st.topk_ids_host, st.topk_ids, (size_t) DS_TOP64_N * sizeof(int),
+                                           cudaMemcpyDeviceToHost, s), "fh top64 ids d2h");
+                    }
                 } else {
-                    ds_detail::k_ds_radix_top64<<<1, 512, 0, s>>>(
-                        col_i, dc.n_vocab, dc.vocab0, nullptr, st.topk_vals, st.topk_ids);
-                    ck(cudaMemcpyAsync(st.topk_vals_host, st.topk_vals, (size_t) DS_TOP64_N * sizeof(float),
-                                       cudaMemcpyDeviceToHost, s), "top64 vals d2h");
-                    ck(cudaMemcpyAsync(st.topk_ids_host, st.topk_ids, (size_t) DS_TOP64_N * sizeof(int),
-                                       cudaMemcpyDeviceToHost, s), "top64 ids d2h");
+                    k_ds_markov_w2_softcap<<<(dc.n_vocab + 31) / 32, 256, 0, s>>>(
+                        dc.markov_w2.q8s, dc.markov_w2_b, st.xq, st.xd, col_i, dc.n_vocab, softcap_, nullptr);
+
+                    if (n_pen > 0) {
+                        k_ds_apply_pen<<<(n_pen + 255) / 256, 256, 0, s>>>(
+                            col_i, dc.n_vocab, dc.vocab0, st.pen_tok, st.pen_cnt, n_pen,
+                            pen_opt->repeat, pen_opt->freq, pen_opt->present);
+                    }
+
+                    if (greedy_mode) {
+                        ds_detail::k_ds_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, s>>>(
+                            col_i, dc.n_vocab, nullptr,
+                            st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum);
+                        ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, s>>>(
+                            st.argmax_part_val, st.argmax_part_idx, st.argmax_part_sum,
+                            dc.n_vocab, dc.vocab0, st.argmax_out_dev);
+                        ck(cudaMemcpyAsync(st.argmax_out_host, st.argmax_out_dev, sizeof(DSArgmaxOut),
+                                           cudaMemcpyDeviceToHost, s), "argmax_prob d2h");
+                    } else {
+                        ds_detail::k_ds_radix_top64<<<1, 512, 0, s>>>(
+                            col_i, dc.n_vocab, dc.vocab0, nullptr, st.topk_vals, st.topk_ids);
+                        ck(cudaMemcpyAsync(st.topk_vals_host, st.topk_vals, (size_t) DS_TOP64_N * sizeof(float),
+                                           cudaMemcpyDeviceToHost, s), "top64 vals d2h");
+                        ck(cudaMemcpyAsync(st.topk_ids_host, st.topk_ids, (size_t) DS_TOP64_N * sizeof(int),
+                                           cudaMemcpyDeviceToHost, s), "top64 ids d2h");
+                    }
                 }
             }
         }

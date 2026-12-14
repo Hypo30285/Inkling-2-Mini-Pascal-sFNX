@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "dspark.hpp"
+#include "lm_head_6p2.cuh"
 #include "model.hpp"
 #include "sampler.hpp"
 
@@ -99,7 +100,10 @@ struct CardWork {
     int* moe_n_active = nullptr;        // [1] active expert count (GPU-side, CUDA-Graph safe)
 
     // LM head & argmax/top-k/penalty scratch
-    float* head_logits = nullptr;       // [INK_MAXT * n_vocab_card]
+    float* head_logits = nullptr;       // [INK_MAXT * n_vocab_card] (also aliased as vh_work.ub)
+    int8_t* head_xq = nullptr;          // [INK_MAXT * N_EMB] saved output_norm Split-Q8 for 6+2 top_tokens/last_logits
+    float* head_xd = nullptr;           // [INK_MAXT * (N_EMB / 32)]
+    VHeadWork vh_work;                  // lossless 6+2 interval split-plane scratch (allocated only when 6+2 active)
     float* best_val = nullptr;          // [INK_MAXT]
     int* best_idx = nullptr;            // [INK_MAXT]
     float* topk_val = nullptr;          // [INK_MAXT * INK_TOPK_N]
@@ -145,8 +149,9 @@ struct CardWork {
     int* host_pen_n = nullptr;          // [INK_MAXT]
     float* host_pen_par = nullptr;      // [INK_MAXT * 3]
 
-    // CUDA graphs for T = 1..INK_MAXT
+    // CUDA graphs for T = 1..INK_MAXT (full greedy head + no-head variant for single-pass 6+2 top_tokens)
     cudaGraphExec_t win_graphs[INK_MAXT + 1] = {};
+    cudaGraphExec_t win_graphs_nohead[INK_MAXT + 1] = {};
     unsigned* route_cnt = nullptr;      // [N_PHYS * N_EXP]
 
     std::vector<void*> dev_allocs;
@@ -172,7 +177,9 @@ public:
     std::vector<int> window(const std::vector<int>& tokens);
 
     // Speculative verify: runs T tokens without committing pos(); caller must call commit(keep) (1 <= keep <= T).
-    std::vector<int> verify(const std::vector<int>& tokens);
+    // When skip_head=true and 6+2 LM head is active, skips greedy vhead_verify_6p2 (saving output_norm
+    // head_xq/head_xd so subsequent top_tokens() runs lm_head only ONCE per round!).
+    std::vector<int> verify(const std::vector<int>& tokens, bool skip_head = false);
     void commit(int keep);
 
     // Read full unpadded logits [T * N_VOCAB_UNPAD] from the last window()/verify() call.
@@ -223,6 +230,7 @@ private:
     unsigned tag_ = 1;
     int last_T_ = 0;
     bool uncommitted_ = false;
+    bool last_skipped_head_ = false;
     std::vector<CardWork> cards_;
     const DSpark* ds_ = nullptr;
     std::vector<DSparkState> ds_states_;
@@ -230,8 +238,9 @@ private:
     DSparkTrace ds_trace_;
     PhaseStats pstats_;
 
-    std::vector<int> run_window_impl(const std::vector<int>& tokens, bool save_snaps, bool capture_taps);
-    void launch_card_window(int c, int T, bool save_snaps, bool capture_taps);
+    std::vector<int> run_window_impl(const std::vector<int>& tokens, bool save_snaps,
+                                     bool capture_taps, bool skip_head = false);
+    void launch_card_window(int c, int T, bool save_snaps, bool capture_taps, bool skip_head = false);
     void launch_card_prefill_chunk(int c, int pos0, int C, const float* host_emb, bool capture_taps);
     void check_ring_errors() const;
 };

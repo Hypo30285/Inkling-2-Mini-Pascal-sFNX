@@ -97,6 +97,33 @@ struct Q4S {
     uint16_t* m = nullptr;    // [n_out * (n_in / 32)] fp16 min (nullptr for Q4_0, non-null for Q4_1)
 };
 
+// Lossless 6+2 interval split-plane LM head (exact 34 B / 32-elem block = 0 MiB extra weight VRAM)
+struct VHead6p2 {
+    const uint32_t* hi = nullptr;            // [n_out * row_hi_words] 6-bit upper planes
+    const uint32_t* lo = nullptr;            // [n_out * row_lo_words] 2-bit residual plane
+    const uint16_t* d = nullptr;             // [n_out * (n_in / 32)] FP16 block scales
+    const void* row_meta = nullptr;          // [n_out] float2 {l2_res_bound, dw_l2_bound}
+    const int32_t* perm_to_vocab = nullptr;  // [n_out] local row -> card-local vocab offset (nullptr=identity)
+    const int32_t* vocab_to_local = nullptr; // [n_out] card-local vocab offset -> local row (nullptr=identity)
+    int n_in = 0;
+    int n_out = 0;
+};
+
+// Host-side spherical k-means cluster partition for one card's output.weight slice.
+struct VHeadClusterSlice {
+    int n_clusters = 0;
+    std::vector<int32_t> perm_to_vocab;      // [n_out] local row -> card-local vocab offset
+    std::vector<int32_t> vocab_to_local;     // [n_out] card-local vocab offset -> local row
+    std::vector<int32_t> cluster_off;        // [n_clusters + 1] CSR offsets into [0, n_valid)
+    std::vector<uint16_t> cent_f16;          // [n_clusters * n_in] FP16 L2-normalized centroids
+};
+
+// Fast 12-core Ivy Bridge 2-level spherical k-means builder over raw Q8_0 rows [0, n_valid) of [n_out, n_in].
+void build_vhead_spherical_kmeans(const uint8_t* q8_base, size_t row_bytes,
+                                  int n_out, int n_valid, int n_in,
+                                  int target_k, uint32_t seed,
+                                  VHeadClusterSlice& out);
+
 // Device matrix descriptor (supports Q8S, Q6_K, Q4_K, Q4S-Q4_0, Q4S-Q4_1, F32)
 struct DW {
     void* p = nullptr;        // raw ggml blocks (Q6_K, Q4_K, F32) OR expert base pointer
@@ -196,7 +223,11 @@ struct CardModel {
     const float* output_norm = nullptr;       // [N_EMB] F32
     const float* output_res_query = nullptr;  // [N_EMB] F32
     int vocab0 = 0, vocab1 = 0, n_vocab = 0;
-    DW lm_head;                               // [n_vocab, N_EMB] (Q8S or Q6_K)
+    DW lm_head;                               // [n_vocab, N_EMB] (Q8S fallback when INK_VHEAD_6P2=0, or Q6_K/F32)
+    VHead6p2 lm_head_6p2;                     // [n_vocab, N_EMB] lossless 6+2 split-plane LM head (default on Q8_0)
+    const uint16_t* out_cent_f16 = nullptr;   // [out_n_clusters * N_EMB] FP16 unit centroids (optional FASTHEAD)
+    const int32_t* out_cluster_off = nullptr; // [out_n_clusters + 1] CSR offsets into lm_head_6p2
+    int out_n_clusters = 0;
 
     std::vector<LayerW> layers;               // size N_PHYS (24)
     std::vector<LoopCtrlW> loop_ctrls;        // size LOOP_CORE_LEN (12, for phys layers 6..17)
@@ -228,6 +259,9 @@ struct ModelOpts {
     int gpu1_reserve_mib = 1536;        // extra display headroom on GPU 1 when present
     double expert_ram_gib = -1.0;       // <0 = auto (100% VRAM if fits, else CLOCK ExpertCache)
     std::string route_profile_path;     // optional [24][128] uint32 hot-expert priority file
+    int vhead_6p2 = -1;                 // -1=env INK_VHEAD_6P2 (default 1), 0=Q8S fallback, 1=force 6+2
+    bool vhead_clusters = false;        // build/load spherical k-means clusters per card (DSpark FASTHEAD)
+    int vhead_n_clusters = 1024;        // target spherical k-means clusters per card
 };
 
 class InklingModel {

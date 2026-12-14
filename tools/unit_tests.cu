@@ -2625,6 +2625,517 @@ void test_dense_tb8_and_fused_loop_ctrl() {
     ck(cudaStreamDestroy(st), "destroy stage3b stream");
 }
 
+// =============================================================================
+// Suite (7): Stage 4B — Lossless 6+2 Interval Split-Plane LM Head (N_EMB=2304)
+//            + Spherical K-Means Clustering + DSpark Compact FASTHEAD Scoring
+// =============================================================================
+void test_stage4b_vhead_6p2() {
+    std::printf("\n--- [7] Stage 4B: Lossless 6+2 LM Head (N_EMB=2304) + Clustered DSpark FASTHEAD ---\n");
+    ck(cudaSetDevice(0), "stage4b setdev");
+    cudaStream_t st = nullptr;
+    ck(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking), "stage4b stream");
+
+    Rng rng(0x4b006a2eULL);
+
+    constexpr int N_OUT = 2048;
+    constexpr int N_VALID = 2000;  // 48 padded rows [2000..2047] spiked to test unpadded guard!
+    constexpr int V0 = 198058;
+    constexpr int N_VOCAB_UNPAD_TEST = V0 + N_VALID;  // 200058
+    constexpr int N_IN = N_EMB;  // 2304 = 4*512 + 256 (tests tail half-stripe!)
+    constexpr int NB = N_IN / 32;  // 72
+    constexpr int N_CLUST = 32;
+    constexpr float CAP = 30.0f;
+
+    // 1. Build synthetic Q8_0 rows + exact Split-Q8S twin
+    const size_t row_bytes = (size_t) NB * 34;
+    std::vector<uint8_t> h_q80((size_t) N_OUT * row_bytes, 0);
+    std::vector<int8_t> h_q8s_q((size_t) N_OUT * N_IN);
+    std::vector<uint16_t> h_q8s_d((size_t) N_OUT * NB);
+    std::vector<double> w_deq((size_t) N_OUT * N_IN);
+    std::vector<float> tmp_row(N_IN);
+
+    for (int r = 0; r < N_OUT; ++r) {
+        const float amp = (r >= N_VALID) ? 2.5f : 0.18f;  // padded rows have huge logits!
+        for (int c = 0; c < N_IN; ++c) {
+            tmp_row[c] = (r >= N_VALID) ? amp : rng.uniform(-amp, amp);
+        }
+        int8_t* wq = h_q8s_q.data() + (size_t) r * N_IN;
+        uint16_t* wd = h_q8s_d.data() + (size_t) r * NB;
+        cpu_quant_q8s_row(tmp_row.data(), N_IN, wq, wd, w_deq.data() + (size_t) r * N_IN);
+
+        uint8_t* q80_r = h_q80.data() + (size_t) r * row_bytes;
+        for (int b = 0; b < NB; ++b) {
+            std::memcpy(q80_r + (size_t) b * 34, &wd[b], 2);
+            std::memcpy(q80_r + (size_t) b * 34 + 2, wq + b * 32, 32);
+        }
+    }
+
+    // Build spherical k-means clusters over valid rows [0, N_VALID)
+    VHeadClusterSlice cs;
+    build_vhead_spherical_kmeans(h_q80.data(), row_bytes, N_OUT, N_VALID, N_IN, N_CLUST, 0x12345678u, cs);
+    {
+        bool clust_ok = (cs.n_clusters == N_CLUST) &&
+                        (cs.cluster_off.size() == (size_t) N_CLUST + 1) &&
+                        (cs.cluster_off[0] == 0) &&
+                        (cs.cluster_off[N_CLUST] == N_VALID);
+        for (int r = 0; r < N_OUT && clust_ok; ++r) {
+            const int p = cs.vocab_to_local[(size_t) r];
+            if (p < 0 || p >= N_OUT || cs.perm_to_vocab[(size_t) p] != r) clust_ok = false;
+            if (r < N_VALID && p >= N_VALID) clust_ok = false;
+        }
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "K=%d n_valid=%d/%d cent_elems=%zu",
+                      cs.n_clusters, N_VALID, N_OUT, cs.cent_f16.size());
+        report("build_vhead_spherical_kmeans bijection & bounds", clust_ok, buf);
+    }
+
+    // Upload Q8S reference matrix
+    Q8S q8s_ref{};
+    ck(cudaMalloc(&q8s_ref.q, h_q8s_q.size()), "m q8s q");
+    ck(cudaMalloc(&q8s_ref.d, h_q8s_d.size() * sizeof(uint16_t)), "m q8s d");
+    ck(cudaMemcpy(q8s_ref.q, h_q8s_q.data(), h_q8s_q.size(), cudaMemcpyHostToDevice), "c q8s q");
+    ck(cudaMemcpy(q8s_ref.d, h_q8s_d.data(), h_q8s_d.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "c q8s d");
+
+    // Pack and upload both Identity (mode 0) and Clustered (mode 1) VHead6p2
+    const size_t row_hi_w = (size_t) vhead_row_hi_words(N_IN);
+    const size_t row_lo_w = (size_t) vhead_row_lo_words(N_IN);
+    {
+        const bool exact_size = (row_hi_w * 4 + row_lo_w * 4 + (size_t) NB * 2 == row_bytes);
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "hi=%zu u32 lo=%zu u32 total=%zu B vs Q8S %zu B",
+                      row_hi_w, row_lo_w, row_hi_w * 4 + row_lo_w * 4 + (size_t) NB * 2, row_bytes);
+        report("6+2 N_EMB=2304 zero-padding exact 34B/blk", exact_size, buf);
+    }
+
+    struct VHeadDev {
+        VHead6p2 vh{};
+        uint32_t* hi = nullptr;
+        uint32_t* lo = nullptr;
+        uint16_t* d = nullptr;
+        float2* meta = nullptr;
+        int32_t* perm = nullptr;
+        int32_t* inv = nullptr;
+        uint16_t* cent = nullptr;
+        int32_t* coff = nullptr;
+    };
+
+    auto make_vhead_dev = [&](const VHeadClusterSlice* clust) -> VHeadDev {
+        VHeadDev vd;
+        std::vector<uint32_t> h_hi((size_t) N_OUT * row_hi_w);
+        std::vector<uint32_t> h_lo((size_t) N_OUT * row_lo_w);
+        std::vector<uint16_t> h_d((size_t) N_OUT * NB);
+        std::vector<float2> h_meta(N_OUT);
+        pack_q80_to_6p2_host(h_q80.data(), row_bytes, N_OUT, N_IN,
+                             clust ? clust->perm_to_vocab.data() : nullptr,
+                             h_hi.data(), h_lo.data(), h_d.data(), h_meta.data(), 4);
+        ck(cudaMalloc(&vd.hi, h_hi.size() * sizeof(uint32_t)), "m vh hi");
+        ck(cudaMalloc(&vd.lo, h_lo.size() * sizeof(uint32_t)), "m vh lo");
+        ck(cudaMalloc(&vd.d, h_d.size() * sizeof(uint16_t)), "m vh d");
+        ck(cudaMalloc(&vd.meta, h_meta.size() * sizeof(float2)), "m vh meta");
+        ck(cudaMemcpy(vd.hi, h_hi.data(), h_hi.size() * sizeof(uint32_t), cudaMemcpyHostToDevice), "c vh hi");
+        ck(cudaMemcpy(vd.lo, h_lo.data(), h_lo.size() * sizeof(uint32_t), cudaMemcpyHostToDevice), "c vh lo");
+        ck(cudaMemcpy(vd.d, h_d.data(), h_d.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "c vh d");
+        ck(cudaMemcpy(vd.meta, h_meta.data(), h_meta.size() * sizeof(float2), cudaMemcpyHostToDevice), "c vh meta");
+        vd.vh.hi = vd.hi; vd.vh.lo = vd.lo; vd.vh.d = vd.d; vd.vh.row_meta = vd.meta;
+        vd.vh.n_in = N_IN; vd.vh.n_out = N_OUT;
+        if (clust) {
+            ck(cudaMalloc(&vd.perm, clust->perm_to_vocab.size() * sizeof(int32_t)), "m vh perm");
+            ck(cudaMalloc(&vd.inv, clust->vocab_to_local.size() * sizeof(int32_t)), "m vh inv");
+            ck(cudaMalloc(&vd.cent, clust->cent_f16.size() * sizeof(uint16_t)), "m vh cent");
+            ck(cudaMalloc(&vd.coff, clust->cluster_off.size() * sizeof(int32_t)), "m vh coff");
+            ck(cudaMemcpy(vd.perm, clust->perm_to_vocab.data(), clust->perm_to_vocab.size() * 4, cudaMemcpyHostToDevice), "c vh perm");
+            ck(cudaMemcpy(vd.inv, clust->vocab_to_local.data(), clust->vocab_to_local.size() * 4, cudaMemcpyHostToDevice), "c vh inv");
+            ck(cudaMemcpy(vd.cent, clust->cent_f16.data(), clust->cent_f16.size() * 2, cudaMemcpyHostToDevice), "c vh cent");
+            ck(cudaMemcpy(vd.coff, clust->cluster_off.data(), clust->cluster_off.size() * 4, cudaMemcpyHostToDevice), "c vh coff");
+            vd.vh.perm_to_vocab = vd.perm;
+            vd.vh.vocab_to_local = vd.inv;
+        }
+        return vd;
+    };
+
+    VHeadDev vd_id = make_vhead_dev(nullptr);
+    VHeadDev vd_cl = make_vhead_dev(&cs);
+
+    // Allocate shared VHeadWork + activations + outputs for T up to 8
+    constexpr int MAX_T_TEST = 8;
+    float *d_x = nullptr, *d_xd = nullptr, *d_log_ref = nullptr, *d_log_6p2 = nullptr;
+    int8_t* d_xq = nullptr;
+    float *d_bv_ref = nullptr, *d_bv_6p2 = nullptr, *d_tv_ref = nullptr, *d_tv_6p2 = nullptr;
+    int *d_bi_ref = nullptr, *d_bi_6p2 = nullptr, *d_ti_ref = nullptr, *d_ti_6p2 = nullptr;
+    ck(cudaMalloc(&d_x, (size_t) MAX_T_TEST * N_IN * sizeof(float)), "m x");
+    ck(cudaMalloc(&d_xq, (size_t) MAX_T_TEST * N_IN), "m xq");
+    ck(cudaMalloc(&d_xd, (size_t) MAX_T_TEST * NB * sizeof(float)), "m xd");
+    ck(cudaMalloc(&d_log_ref, (size_t) MAX_T_TEST * N_OUT * sizeof(float)), "m lref");
+    ck(cudaMalloc(&d_log_6p2, (size_t) MAX_T_TEST * N_OUT * sizeof(float)), "m l6p2");
+    ck(cudaMalloc(&d_bv_ref, MAX_T_TEST * sizeof(float)), "m bvr");
+    ck(cudaMalloc(&d_bv_6p2, MAX_T_TEST * sizeof(float)), "m bv6");
+    ck(cudaMalloc(&d_bi_ref, MAX_T_TEST * sizeof(int)), "m bir");
+    ck(cudaMalloc(&d_bi_6p2, MAX_T_TEST * sizeof(int)), "m bi6");
+    ck(cudaMalloc(&d_tv_ref, (size_t) MAX_T_TEST * INK_TOPK_N * sizeof(float)), "m tvr");
+    ck(cudaMalloc(&d_tv_6p2, (size_t) MAX_T_TEST * INK_TOPK_N * sizeof(float)), "m tv6");
+    ck(cudaMalloc(&d_ti_ref, (size_t) MAX_T_TEST * INK_TOPK_N * sizeof(int)), "m tir");
+    ck(cudaMalloc(&d_ti_6p2, (size_t) MAX_T_TEST * INK_TOPK_N * sizeof(int)), "m ti6");
+
+    VHeadWork work{};
+    work.max_rows = N_OUT;
+    work.max_in   = N_IN;
+    work.max_T    = MAX_T_TEST;
+    ck(cudaMalloc(&work.xd_half, (size_t) MAX_T_TEST * NB * sizeof(float)), "m wh");
+    ck(cudaMalloc(&work.sx253, (size_t) MAX_T_TEST * (N_IN / 16) * sizeof(int32_t)), "m ws");
+    ck(cudaMalloc(&work.act_meta, (size_t) MAX_T_TEST * sizeof(float2)), "m wm");
+    ck(cudaMalloc(&work.lb, (size_t) MAX_T_TEST * N_OUT * sizeof(float)), "m wlb");
+    ck(cudaMalloc(&work.ub, (size_t) MAX_T_TEST * N_OUT * sizeof(float)), "m wub");
+    ck(cudaMalloc(&work.cta_max, vhead_cta_max_floats(N_OUT, MAX_T_TEST) * sizeof(float)), "m wcm");
+    ck(cudaMalloc(&work.lcut, (size_t) MAX_T_TEST * sizeof(float)), "m wlc");
+    ck(cudaMalloc(&work.cand_idx, (size_t) MAX_T_TEST * N_OUT * sizeof(int32_t)), "m wci");
+    ck(cudaMalloc(&work.cand_cnt, (size_t) MAX_T_TEST * sizeof(uint32_t)), "m wcc");
+    ck(cudaMalloc(&work.am_keys, (size_t) MAX_T_TEST * sizeof(unsigned long long)), "m wak");
+    ck(cudaMalloc(&work.err, sizeof(unsigned)), "m we");
+    ck(cudaMemset(work.am_keys, 0, (size_t) MAX_T_TEST * sizeof(unsigned long long)), "z wak");
+    ck(cudaMemset(work.err, 0, sizeof(unsigned)), "z we");
+
+    // Prepare activations (make all positive bias so padded rows strongly exceed valid rows!)
+    std::vector<float> h_x((size_t) MAX_T_TEST * N_IN);
+    for (float& v : h_x) v = rng.uniform(-0.8f, 1.2f);
+    ck(cudaMemcpy(d_x, h_x.data(), h_x.size() * sizeof(float), cudaMemcpyHostToDevice), "c x");
+    quantize_split_q8(d_x, d_xq, d_xd, nullptr, MAX_T_TEST, N_IN, st);
+
+    // Penalty device arrays for Test 7c
+    constexpr int PEN_STRIDE = 64;
+    int *d_pen_tok = nullptr, *d_pen_cnt = nullptr, *d_pen_n = nullptr;
+    float* d_pen_par = nullptr;
+    ck(cudaMalloc(&d_pen_tok, (size_t) MAX_T_TEST * PEN_STRIDE * sizeof(int)), "m pt");
+    ck(cudaMalloc(&d_pen_cnt, (size_t) MAX_T_TEST * PEN_STRIDE * sizeof(int)), "m pc");
+    ck(cudaMalloc(&d_pen_n, (size_t) MAX_T_TEST * sizeof(int)), "m pn");
+    ck(cudaMalloc(&d_pen_par, (size_t) MAX_T_TEST * 3 * sizeof(float)), "m pp");
+
+    // 7a + 7b + 7c across T = 1, 4, 8 for BOTH Identity and Clustered 6+2
+    const int test_Ts[] = {1, 4, 8};
+    const VHead6p2* vhs[2] = {&vd_id.vh, &vd_cl.vh};
+    const char* vh_names[2] = {"identity", "clustered"};
+
+    for (int mode = 0; mode < 2; ++mode) {
+        const VHead6p2& vh = *vhs[mode];
+        for (int T : test_Ts) {
+            // (7a) vhead_all_logits_6p2 vs Q8S dense_gemv_q8s
+            dense_gemv_q8s(q8s_ref, N_OUT, N_IN, d_xq, d_xd, d_log_ref, T, st);
+            vhead_all_logits_6p2(vh, d_xq, d_xd, d_log_6p2, T, N_OUT, st);
+            ck(cudaStreamSynchronize(st), "sync 7a");
+
+            std::vector<float> got_ref((size_t) T * N_OUT), got_6p2((size_t) T * N_OUT);
+            ck(cudaMemcpy(got_ref.data(), d_log_ref, got_ref.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h lref");
+            ck(cudaMemcpy(got_6p2.data(), d_log_6p2, got_6p2.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h l6p2");
+            std::vector<double> ref_d(got_ref.begin(), got_ref.end());
+            char lbl[128];
+            std::snprintf(lbl, sizeof lbl, "vhead_all_logits_6p2 (%s, T=%d) vs Q8S", vh_names[mode], T);
+            check_vec(lbl, got_6p2, ref_d, 1e-6, 0.9999999);
+
+            // (7b) vhead_verify_6p2 (cap=30.0 + unpadded vocab guard) vs softcap_and_argmax
+            softcap_and_argmax(d_log_ref, T, N_OUT, V0, N_VOCAB_UNPAD_TEST, CAP, d_bv_ref, d_bi_ref, st);
+            vhead_verify_6p2(vh, d_xq, d_xd, T, V0, N_VOCAB_UNPAD_TEST, CAP, d_bv_6p2, d_bi_6p2, work, st);
+            ck(cudaStreamSynchronize(st), "sync 7b");
+
+            std::vector<float> bv_r(T), bv_6(T);
+            std::vector<int> bi_r(T), bi_6(T);
+            ck(cudaMemcpy(bv_r.data(), d_bv_ref, (size_t) T * 4, cudaMemcpyDeviceToHost), "d2h bvr");
+            ck(cudaMemcpy(bv_6.data(), d_bv_6p2, (size_t) T * 4, cudaMemcpyDeviceToHost), "d2h bv6");
+            ck(cudaMemcpy(bi_r.data(), d_bi_ref, (size_t) T * 4, cudaMemcpyDeviceToHost), "d2h bir");
+            ck(cudaMemcpy(bi_6.data(), d_bi_6p2, (size_t) T * 4, cudaMemcpyDeviceToHost), "d2h bi6");
+
+            int bad_idx = 0, pad_leak = 0;
+            double max_dv = 0.0;
+            for (int t = 0; t < T; ++t) {
+                if (bi_6[t] != bi_r[t]) ++bad_idx;
+                if (bi_6[t] < V0 || bi_6[t] >= N_VOCAB_UNPAD_TEST) ++pad_leak;
+                max_dv = std::max(max_dv, std::fabs((double) bv_6[t] - (double) bv_r[t]));
+            }
+            std::snprintf(lbl, sizeof lbl, "vhead_verify_6p2 (%s, T=%d, cap=30+unpad)", vh_names[mode], T);
+            char det[128];
+            std::snprintf(det, sizeof det, "idx_diff=%d pad_leak=%d max_dv=%.3e", bad_idx, pad_leak, max_dv);
+            report(lbl, bad_idx == 0 && pad_leak == 0 && max_dv < 1e-5, det);
+
+            // (7c-1) vhead_top_tokens_6p2 unpenalized (d_log_ref is already softcapped!)
+            topk_rows_penalized(d_log_ref, T, N_OUT, V0, N_VOCAB_UNPAD_TEST,
+                                nullptr, nullptr, nullptr, 0, nullptr, d_tv_ref, d_ti_ref, st);
+            vhead_top_tokens_6p2(vh, d_xq, d_xd, T, V0, N_VOCAB_UNPAD_TEST, CAP,
+                                 nullptr, nullptr, nullptr, 0, nullptr, d_tv_6p2, d_ti_6p2, work, st);
+            ck(cudaStreamSynchronize(st), "sync 7c1");
+
+            std::vector<float> tv_r((size_t) T * INK_TOPK_N), tv_6((size_t) T * INK_TOPK_N);
+            std::vector<int> ti_r((size_t) T * INK_TOPK_N), ti_6((size_t) T * INK_TOPK_N);
+            ck(cudaMemcpy(tv_r.data(), d_tv_ref, tv_r.size() * 4, cudaMemcpyDeviceToHost), "d2h tvr");
+            ck(cudaMemcpy(tv_6.data(), d_tv_6p2, tv_6.size() * 4, cudaMemcpyDeviceToHost), "d2h tv6");
+            ck(cudaMemcpy(ti_r.data(), d_ti_ref, ti_r.size() * 4, cudaMemcpyDeviceToHost), "d2h tir");
+            ck(cudaMemcpy(ti_6.data(), d_ti_6p2, ti_6.size() * 4, cudaMemcpyDeviceToHost), "d2h ti6");
+
+            int mis = 0;
+            max_dv = 0.0;
+            for (size_t k = 0; k < ti_r.size(); ++k) {
+                if (ti_6[k] != ti_r[k]) ++mis;
+                max_dv = std::max(max_dv, std::fabs((double) tv_6[k] - (double) tv_r[k]));
+            }
+            std::snprintf(lbl, sizeof lbl, "vhead_top_tokens_6p2 unpen (%s, T=%d)", vh_names[mode], T);
+            std::snprintf(det, sizeof det, "id_diff=%d/%zu max_dv=%.3e", mis, ti_r.size(), max_dv);
+            report(lbl, mis == 0 && max_dv < 1e-5, det);
+
+            // (7c-2) vhead_top_tokens_6p2 WITH sparse penalties hitting top-20 tokens!
+            std::vector<int> h_pt((size_t) T * PEN_STRIDE, 0), h_pc((size_t) T * PEN_STRIDE, 0), h_pn(T, 0);
+            std::vector<float> h_pp((size_t) T * 3, 0.0f);
+            for (int t = 0; t < T; ++t) {
+                const int np = 24;
+                h_pn[t] = np;
+                h_pp[t * 3 + 0] = 1.25f;
+                h_pp[t * 3 + 1] = 0.35f;
+                h_pp[t * 3 + 2] = 0.50f;
+                for (int j = 0; j < np; ++j) {
+                    h_pt[t * PEN_STRIDE + j] = ti_r[(size_t) t * INK_TOPK_N + j];
+                    h_pc[t * PEN_STRIDE + j] = 1 + (j % 4);
+                }
+            }
+            ck(cudaMemcpy(d_pen_tok, h_pt.data(), (size_t) T * PEN_STRIDE * 4, cudaMemcpyHostToDevice), "c pt");
+            ck(cudaMemcpy(d_pen_cnt, h_pc.data(), (size_t) T * PEN_STRIDE * 4, cudaMemcpyHostToDevice), "c pc");
+            ck(cudaMemcpy(d_pen_n, h_pn.data(), (size_t) T * 4, cudaMemcpyHostToDevice), "c pn");
+            ck(cudaMemcpy(d_pen_par, h_pp.data(), (size_t) T * 3 * 4, cudaMemcpyHostToDevice), "c pp");
+
+            topk_rows_penalized(d_log_ref, T, N_OUT, V0, N_VOCAB_UNPAD_TEST,
+                                d_pen_tok, d_pen_cnt, d_pen_n, PEN_STRIDE, d_pen_par,
+                                d_tv_ref, d_ti_ref, st);
+            vhead_top_tokens_6p2(vh, d_xq, d_xd, T, V0, N_VOCAB_UNPAD_TEST, CAP,
+                                 d_pen_tok, d_pen_cnt, d_pen_n, PEN_STRIDE, d_pen_par,
+                                 d_tv_6p2, d_ti_6p2, work, st);
+            ck(cudaStreamSynchronize(st), "sync 7c2");
+
+            ck(cudaMemcpy(tv_r.data(), d_tv_ref, tv_r.size() * 4, cudaMemcpyDeviceToHost), "d2h tvr p");
+            ck(cudaMemcpy(tv_6.data(), d_tv_6p2, tv_6.size() * 4, cudaMemcpyDeviceToHost), "d2h tv6 p");
+            ck(cudaMemcpy(ti_r.data(), d_ti_ref, ti_r.size() * 4, cudaMemcpyDeviceToHost), "d2h tir p");
+            ck(cudaMemcpy(ti_6.data(), d_ti_6p2, ti_6.size() * 4, cudaMemcpyDeviceToHost), "d2h ti6 p");
+
+            mis = 0;
+            max_dv = 0.0;
+            for (size_t k = 0; k < ti_r.size(); ++k) {
+                if (ti_6[k] != ti_r[k]) ++mis;
+                max_dv = std::max(max_dv, std::fabs((double) tv_6[k] - (double) tv_r[k]));
+            }
+            std::snprintf(lbl, sizeof lbl, "vhead_top_tokens_6p2 penalized (%s, T=%d)", vh_names[mode], T);
+            std::snprintf(det, sizeof det, "id_diff=%d/%zu max_dv=%.3e", mis, ti_r.size(), max_dv);
+            report(lbl, mis == 0 && max_dv < 1e-5, det);
+        }
+    }
+
+    // (7d) DSpark clustered FASTHEAD: vhead_ds_fast_base_6p2 + compact markov_w2 + argmax_prob + radix_top64 + penalties
+    {
+        constexpr int B_PRED = 7;  // DSpark rows 1..7
+        constexpr int MK_NB = DS_RANK / 32;  // 8
+
+        // Build synthetic markov_w2 [N_VALID, 256] Q8S + bias + quantized markov vector [256]
+        std::vector<int8_t> h_w2_q((size_t) N_VALID * DS_RANK);
+        std::vector<uint16_t> h_w2_d((size_t) N_VALID * MK_NB);
+        std::vector<double> w2_deq((size_t) N_VALID * DS_RANK);
+        std::vector<float> h_w2_b(N_VALID), h_mk_f32(DS_RANK);
+        std::vector<float> w2_tmp(DS_RANK);
+        for (int u = 0; u < N_VALID; ++u) {
+            for (int c = 0; c < DS_RANK; ++c) w2_tmp[c] = rng.uniform(-0.25f, 0.25f);
+            cpu_quant_q8s_row(w2_tmp.data(), DS_RANK,
+                              h_w2_q.data() + (size_t) u * DS_RANK,
+                              h_w2_d.data() + (size_t) u * MK_NB,
+                              w2_deq.data() + (size_t) u * DS_RANK);
+            h_w2_b[u] = rng.uniform(-0.4f, 0.4f);
+        }
+        for (float& v : h_mk_f32) v = rng.uniform(-1.0f, 1.0f);
+
+        Q8S d_w2{};
+        float *d_w2_b = nullptr, *d_mk_f = nullptr, *d_mk_xd = nullptr;
+        int8_t* d_mk_xq = nullptr;
+        ck(cudaMalloc(&d_w2.q, h_w2_q.size()), "m w2q");
+        ck(cudaMalloc(&d_w2.d, h_w2_d.size() * 2), "m w2d");
+        ck(cudaMalloc(&d_w2_b, h_w2_b.size() * 4), "m w2b");
+        ck(cudaMalloc(&d_mk_f, DS_RANK * 4), "m mkf");
+        ck(cudaMalloc(&d_mk_xq, DS_RANK), "m mkq");
+        ck(cudaMalloc(&d_mk_xd, MK_NB * 4), "m mkd");
+        ck(cudaMemcpy(d_w2.q, h_w2_q.data(), h_w2_q.size(), cudaMemcpyHostToDevice), "c w2q");
+        ck(cudaMemcpy(d_w2.d, h_w2_d.data(), h_w2_d.size() * 2, cudaMemcpyHostToDevice), "c w2d");
+        ck(cudaMemcpy(d_w2_b, h_w2_b.data(), h_w2_b.size() * 4, cudaMemcpyHostToDevice), "c w2b");
+        ck(cudaMemcpy(d_mk_f, h_mk_f32.data(), DS_RANK * 4, cudaMemcpyHostToDevice), "c mkf");
+        quantize_split_q8(d_mk_f, d_mk_xq, d_mk_xd, nullptr, 1, DS_RANK, st);
+        ck(cudaStreamSynchronize(st), "sync mkq");
+
+        std::vector<int8_t> got_mkq(DS_RANK);
+        std::vector<float> got_mkd(MK_NB);
+        ck(cudaMemcpy(got_mkq.data(), d_mk_xq, DS_RANK, cudaMemcpyDeviceToHost), "d2h mkq");
+        ck(cudaMemcpy(got_mkd.data(), d_mk_xd, MK_NB * 4, cudaMemcpyDeviceToHost), "d2h mkd");
+        std::vector<double> mk_deq;
+        cpu_dequant_act_split_q8(got_mkq, got_mkd, 1, DS_RANK, mk_deq);
+
+        // Exact unpermuted full-vocab base logits [B_PRED, N_VALID] from 6+2
+        float* d_full_base = nullptr;
+        ck(cudaMalloc(&d_full_base, (size_t) B_PRED * N_VALID * sizeof(float)), "m fbase");
+        vhead_all_logits_6p2(vd_cl.vh, d_xq, d_xd, d_full_base, B_PRED, N_VALID, st);
+        ck(cudaStreamSynchronize(st), "sync fbase");
+        std::vector<float> h_full_base((size_t) B_PRED * N_VALID);
+        ck(cudaMemcpy(h_full_base.data(), d_full_base, h_full_base.size() * 4, cudaMemcpyDeviceToHost), "d2h fbase");
+
+        // Precompute exact CPU markov delta[u] = dot(w2[u], mk) + bias[u]
+        std::vector<double> mk_delta(N_VALID, 0.0);
+        for (int u = 0; u < N_VALID; ++u) {
+            double s = (double) h_w2_b[u];
+            for (int c = 0; c < DS_RANK; ++c) s += w2_deq[(size_t) u * DS_RANK + c] * mk_deq[c];
+            mk_delta[u] = s;
+        }
+
+        // FASTHEAD device scratch buffers
+        float *d_cscores = nullptr, *d_cand_log = nullptr;
+        int32_t* d_cidx = nullptr;
+        uint32_t* d_ccnt = nullptr;
+        float *d_pv = nullptr, *d_ps = nullptr, *d_topv = nullptr;
+        int *d_pi = nullptr, *d_topi = nullptr;
+        DSArgmaxOut* d_am = nullptr;
+        DSControl* d_ctl = nullptr;
+        ck(cudaMalloc(&d_cscores, (size_t) B_PRED * N_CLUST * 4), "m cs");
+        ck(cudaMalloc(&d_cand_log, (size_t) B_PRED * N_VALID * 4), "m cl");
+        ck(cudaMalloc(&d_cidx, (size_t) B_PRED * N_VALID * 4), "m ci");
+        ck(cudaMalloc(&d_ccnt, (size_t) B_PRED * 4), "m cc");
+        ck(cudaMalloc(&d_pv, DS_ARGMAX_BLOCKS * 4), "m pv");
+        ck(cudaMalloc(&d_pi, DS_ARGMAX_BLOCKS * 4), "m pi");
+        ck(cudaMalloc(&d_ps, DS_ARGMAX_BLOCKS * 4), "m ps");
+        ck(cudaMalloc(&d_am, sizeof(DSArgmaxOut)), "m am");
+        ck(cudaMalloc(&d_topv, DS_TOP64_N * 4), "m topv");
+        ck(cudaMalloc(&d_topi, DS_TOP64_N * 4), "m topi");
+        ck(cudaMalloc(&d_ctl, sizeof(DSControl)), "m ctl");
+
+        // Test both K=N_CLUST (100% exact vs full vocab, with DSControl!) and K=8 (partial shortlist + penalties!)
+        const int test_Ks[2] = {N_CLUST, 8};
+        for (int ki = 0; ki < 2; ++ki) {
+            const int topK = test_Ks[ki];
+            const bool do_pen = (ki == 1);
+            vhead_ds_fast_base_6p2(
+                vd_cl.vh, vd_cl.cent, vd_cl.coff, N_CLUST, topK,
+                d_xq, d_xd, B_PRED, N_VALID, d_cscores, d_cand_log, d_cidx, d_ccnt, st);
+            ck(cudaStreamSynchronize(st), "sync fh base");
+
+            std::vector<uint32_t> h_ccnt(B_PRED);
+            ck(cudaMemcpy(h_ccnt.data(), d_ccnt, B_PRED * 4, cudaMemcpyDeviceToHost), "d2h ccnt");
+
+            const int step_test = (ki == 0) ? 5 : 2;  // non-zero step index tests DSControl indexing!
+            const int M = (int) h_ccnt[step_test];
+            std::vector<int32_t> h_cidx(M);
+            ck(cudaMemcpy(h_cidx.data(), d_cidx + (size_t) step_test * N_VALID, (size_t) M * 4, cudaMemcpyDeviceToHost), "d2h cidx");
+
+            if (!do_pen) {
+                DSControl ctl_h{0, step_test, 0, 0, 0};
+                ck(cudaMemcpy(d_ctl, &ctl_h, sizeof(DSControl), cudaMemcpyHostToDevice), "c ctl");
+                ds_detail::k_ds_markov_w2_cand_softcap<<<DS_FH_W2_BLOCKS, 256, 0, st>>>(
+                    d_w2, d_w2_b, d_mk_xq, d_mk_xd, d_cand_log, d_cidx, d_ccnt, N_VALID, CAP, d_ctl);
+                ds_detail::k_ds_cand_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, st>>>(
+                    d_cand_log, d_cidx, d_ccnt, N_VALID, d_ctl, d_pv, d_pi, d_ps);
+                ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, st>>>(d_pv, d_pi, d_ps, N_VALID, V0, d_am);
+                ds_detail::k_ds_cand_radix_top64<<<1, 512, 0, st>>>(
+                    d_cand_log, d_cidx, d_ccnt, N_VALID, V0, d_ctl, d_topv, d_topi);
+            } else {
+                float* col_s = d_cand_log + (size_t) step_test * N_VALID;
+                const int32_t* ci_s = d_cidx + (size_t) step_test * N_VALID;
+                const uint32_t* cc_s = d_ccnt + step_test;
+                ds_detail::k_ds_markov_w2_cand_softcap<<<DS_FH_W2_BLOCKS, 256, 0, st>>>(
+                    d_w2, d_w2_b, d_mk_xq, d_mk_xd, col_s, ci_s, cc_s, N_VALID, CAP, nullptr);
+
+                // Penalize first 16 candidates in shortlist
+                std::vector<int> ptok(16), pcnt(16);
+                for (int j = 0; j < 16 && j < M; ++j) {
+                    ptok[j] = V0 + h_cidx[j];
+                    pcnt[j] = 1 + (j % 3);
+                }
+                ck(cudaMemcpy(d_pen_tok, ptok.data(), 16 * 4, cudaMemcpyHostToDevice), "c fh pt");
+                ck(cudaMemcpy(d_pen_cnt, pcnt.data(), 16 * 4, cudaMemcpyHostToDevice), "c fh pc");
+                ds_detail::k_ds_cand_apply_pen<<<128, 256, 0, st>>>(
+                    col_s, ci_s, cc_s, N_VALID, V0, d_pen_tok, d_pen_cnt, std::min(16, M), 1.3f, 0.25f, 0.4f);
+
+                ds_detail::k_ds_cand_argmax_prob_part<<<DS_ARGMAX_BLOCKS, 256, 0, st>>>(
+                    col_s, ci_s, cc_s, N_VALID, nullptr, d_pv, d_pi, d_ps);
+                ds_detail::k_ds_argmax_prob_final<<<1, 32, 0, st>>>(d_pv, d_pi, d_ps, N_VALID, V0, d_am);
+                ds_detail::k_ds_cand_radix_top64<<<1, 512, 0, st>>>(
+                    col_s, ci_s, cc_s, N_VALID, V0, nullptr, d_topv, d_topi);
+            }
+            ck(cudaStreamSynchronize(st), "sync fh markov");
+
+            DSArgmaxOut got_am{};
+            std::vector<float> got_topv(DS_TOP64_N);
+            std::vector<int> got_topi(DS_TOP64_N);
+            ck(cudaMemcpy(&got_am, d_am, sizeof(DSArgmaxOut), cudaMemcpyDeviceToHost), "d2h am");
+            ck(cudaMemcpy(got_topv.data(), d_topv, DS_TOP64_N * 4, cudaMemcpyDeviceToHost), "d2h topv");
+            ck(cudaMemcpy(got_topi.data(), d_topi, DS_TOP64_N * 4, cudaMemcpyDeviceToHost), "d2h topi");
+
+            // Exact CPU reference over the shortlisted candidates (which equals full vocab when topK == N_CLUST!)
+            std::vector<Cand> ref_cands;
+            ref_cands.reserve((size_t) M);
+            bool idx_bounds_ok = (topK == N_CLUST) ? (M == N_VALID) : (M > 0 && M < N_VALID);
+            for (int k = 0; k < M; ++k) {
+                const int u = h_cidx[k];
+                if (u < 0 || u >= N_VALID) { idx_bounds_ok = false; continue; }
+                double l = (double) h_full_base[(size_t) step_test * N_VALID + u] + mk_delta[u];
+                l = (double) CAP * std::tanh(l / (double) CAP);
+                if (do_pen && k < 16) {
+                    const int cnt = 1 + (k % 3);
+                    l = (l <= 0.0) ? (l * 1.3) : (l / 1.3);
+                    l -= (double) cnt * 0.25 + 0.4;
+                }
+                ref_cands.push_back({(float) l, V0 + u});
+            }
+            std::sort(ref_cands.begin(), ref_cands.end(), [](const Cand& a, const Cand& b) {
+                return (a.val != b.val) ? (a.val > b.val) : (a.id < b.id);
+            });
+            double ref_sum_exp = 0.0;
+            const double ref_max = ref_cands.empty() ? -1e30 : (double) ref_cands[0].val;
+            for (const auto& c : ref_cands) ref_sum_exp += std::exp((double) c.val - ref_max);
+
+            const double am_dv = std::fabs((double) got_am.val - ref_max);
+            const double se_rel = std::fabs((double) got_am.sum_exp - ref_sum_exp) / std::max(1.0, ref_sum_exp);
+            int top_mis = 0;
+            double top_dv = 0.0;
+            const int n_chk = std::min((int) ref_cands.size(), DS_TOP64_N);
+            for (int k = 0; k < n_chk; ++k) {
+                if (got_topi[k] != ref_cands[k].id) ++top_mis;
+                top_dv = std::max(top_dv, std::fabs((double) got_topv[k] - (double) ref_cands[k].val));
+            }
+            char lbl[128], det[160];
+            std::snprintf(lbl, sizeof lbl, "DSpark FASTHEAD K=%d/%d (%s) markov+argmax+top64",
+                          topK, N_CLUST, do_pen ? "shortlist+pen" : "full-recall+DSControl");
+            std::snprintf(det, sizeof det, "M=%d am_id=%d/%d am_dv=%.2e se_rel=%.2e top64_diff=%d top_dv=%.2e",
+                          M, got_am.idx, ref_cands[0].id, am_dv, se_rel, top_mis, top_dv);
+            report(lbl,
+                   idx_bounds_ok && got_am.idx == ref_cands[0].id && am_dv < 1e-4 &&
+                   se_rel < 1e-3 && top_mis == 0 && top_dv < 1e-4,
+                   det);
+        }
+
+        cudaFree(d_w2.q); cudaFree(d_w2.d); cudaFree(d_w2_b);
+        cudaFree(d_mk_f); cudaFree(d_mk_xq); cudaFree(d_mk_xd);
+        cudaFree(d_full_base); cudaFree(d_cscores); cudaFree(d_cand_log);
+        cudaFree(d_cidx); cudaFree(d_ccnt);
+        cudaFree(d_pv); cudaFree(d_pi); cudaFree(d_ps); cudaFree(d_am);
+        cudaFree(d_topv); cudaFree(d_topi); cudaFree(d_ctl);
+    }
+
+    auto free_vd = [](VHeadDev& vd) {
+        cudaFree(vd.hi); cudaFree(vd.lo); cudaFree(vd.d); cudaFree(vd.meta);
+        if (vd.perm) cudaFree(vd.perm);
+        if (vd.inv) cudaFree(vd.inv);
+        if (vd.cent) cudaFree(vd.cent);
+        if (vd.coff) cudaFree(vd.coff);
+    };
+    free_vd(vd_id);
+    free_vd(vd_cl);
+    cudaFree(q8s_ref.q); cudaFree(q8s_ref.d);
+    cudaFree(d_x); cudaFree(d_xq); cudaFree(d_xd);
+    cudaFree(d_log_ref); cudaFree(d_log_6p2);
+    cudaFree(d_bv_ref); cudaFree(d_bv_6p2); cudaFree(d_bi_ref); cudaFree(d_bi_6p2);
+    cudaFree(d_tv_ref); cudaFree(d_tv_6p2); cudaFree(d_ti_ref); cudaFree(d_ti_6p2);
+    cudaFree(d_pen_tok); cudaFree(d_pen_cnt); cudaFree(d_pen_n); cudaFree(d_pen_par);
+    cudaFree(work.xd_half); cudaFree(work.sx253); cudaFree(work.act_meta);
+    cudaFree(work.lb); cudaFree(work.ub); cudaFree(work.cta_max);
+    cudaFree(work.lcut); cudaFree(work.cand_idx); cudaFree(work.cand_cnt);
+    cudaFree(work.am_keys); cudaFree(work.err);
+    ck(cudaStreamDestroy(st), "destroy stage4b stream");
+}
+
 }  // namespace
 
 int main() {
@@ -2637,6 +3148,7 @@ int main() {
     test_dspark_kernels();
     test_stage3_moe();
     test_dense_tb8_and_fused_loop_ctrl();
+    test_stage4b_vhead_6p2();
     std::printf("=== SUMMARY: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

@@ -6,6 +6,8 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -14,7 +16,16 @@
 #include <stdexcept>
 #include <thread>
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#else
+#include <direct.h>
+#include <process.h>
+#endif
+
 #include "card_check.hpp"
+#include "lm_head_6p2.cuh"
 #include "peer_probe.hpp"
 #include "platform.hpp"
 
@@ -335,6 +346,624 @@ std::string layer_name(int il, const char* suffix) {
     return "blk." + std::to_string(il) + "." + suffix;
 }
 
+inline uint32_t vh_rng_next(uint32_t& s) {
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    return s;
+}
+
+// 4-centroid register-blocked FP32 dot product (auto-vectorizes to pure Ivy Bridge AVX1 vmulps+vaddps).
+inline void dot_x_4c(const float* __restrict__ x,
+                     const float* __restrict__ c0, const float* __restrict__ c1,
+                     const float* __restrict__ c2, const float* __restrict__ c3,
+                     int n_in, float& s0, float& s1, float& s2, float& s3) {
+    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+    for (int j = 0; j < n_in; ++j) {
+        const float xv = x[j];
+        a0 += xv * c0[j];
+        a1 += xv * c1[j];
+        a2 += xv * c2[j];
+        a3 += xv * c3[j];
+    }
+    s0 = a0; s1 = a1; s2 = a2; s3 = a3;
+}
+
+inline float dot_x_1c(const float* __restrict__ x, const float* __restrict__ c, int n_in) {
+    float a = 0.0f;
+    for (int j = 0; j < n_in; ++j) a += x[j] * c[j];
+    return a;
+}
+
+void run_flat_spherical_kmeans(const float* X, const std::vector<int>& rows, int n_in,
+                               int K, int iters, uint32_t seed, int n_threads,
+                               std::vector<int>& assign) {
+    const int M = static_cast<int>(rows.size());
+    assign.assign(static_cast<size_t>(M), 0);
+    if (M == 0 || K <= 1) return;
+    if (K >= M) {
+        for (int i = 0; i < M; ++i) assign[static_cast<size_t>(i)] = i;
+        return;
+    }
+
+    // Deterministic Fisher-Yates prefix shuffle to seed K distinct unit centroids
+    std::vector<int> perm(static_cast<size_t>(M));
+    std::iota(perm.begin(), perm.end(), 0);
+    uint32_t rng = seed ? seed : 0x494E4B32u;
+    for (int k = 0; k < K; ++k) {
+        const int j = k + static_cast<int>(vh_rng_next(rng) % static_cast<uint32_t>(M - k));
+        std::swap(perm[static_cast<size_t>(k)], perm[static_cast<size_t>(j)]);
+    }
+
+    std::vector<float> C(static_cast<size_t>(K) * static_cast<size_t>(n_in), 0.0f);
+    for (int k = 0; k < K; ++k) {
+        const int r = rows[static_cast<size_t>(perm[static_cast<size_t>(k)])];
+        std::memcpy(C.data() + static_cast<size_t>(k) * n_in,
+                    X + static_cast<size_t>(r) * n_in,
+                    static_cast<size_t>(n_in) * sizeof(float));
+    }
+
+    std::vector<float> best_sc(static_cast<size_t>(M), -1.0e30f);
+    std::vector<int> counts(static_cast<size_t>(K), 0);
+    std::vector<std::vector<int>> buckets(static_cast<size_t>(K));
+    const int use_thr = (n_threads > 1 && M >= 512) ? std::min(n_threads, 12) : 1;
+
+    for (int it = 0; it < iters; ++it) {
+        auto assign_range = [&](int i0, int i1) {
+            const float* cbase = C.data();
+            for (int i = i0; i < i1; ++i) {
+                const float* xr = X + static_cast<size_t>(rows[static_cast<size_t>(i)]) * n_in;
+                float bv = -1.0e30f;
+                int bk = 0;
+                int k = 0;
+                for (; k + 3 < K; k += 4) {
+                    float s0, s1, s2, s3;
+                    dot_x_4c(xr,
+                             cbase + static_cast<size_t>(k + 0) * n_in,
+                             cbase + static_cast<size_t>(k + 1) * n_in,
+                             cbase + static_cast<size_t>(k + 2) * n_in,
+                             cbase + static_cast<size_t>(k + 3) * n_in,
+                             n_in, s0, s1, s2, s3);
+                    if (s0 > bv) { bv = s0; bk = k + 0; }
+                    if (s1 > bv) { bv = s1; bk = k + 1; }
+                    if (s2 > bv) { bv = s2; bk = k + 2; }
+                    if (s3 > bv) { bv = s3; bk = k + 3; }
+                }
+                for (; k < K; ++k) {
+                    const float s = dot_x_1c(xr, cbase + static_cast<size_t>(k) * n_in, n_in);
+                    if (s > bv) { bv = s; bk = k; }
+                }
+                assign[static_cast<size_t>(i)] = bk;
+                best_sc[static_cast<size_t>(i)] = bv;
+            }
+        };
+
+        if (use_thr <= 1) {
+            assign_range(0, M);
+        } else {
+            std::vector<std::thread> pool;
+            pool.reserve(static_cast<size_t>(use_thr));
+            for (int t = 0; t < use_thr; ++t) {
+                const int i0 = static_cast<int>((static_cast<size_t>(M) * t) / use_thr);
+                const int i1 = static_cast<int>((static_cast<size_t>(M) * (t + 1)) / use_thr);
+                if (i0 < i1) pool.emplace_back(assign_range, i0, i1);
+            }
+            for (auto& th : pool) th.join();
+        }
+
+        std::fill(counts.begin(), counts.end(), 0);
+        for (int i = 0; i < M; ++i) ++counts[static_cast<size_t>(assign[static_cast<size_t>(i)])];
+
+        // Repair any empty cluster by stealing the worst-aligned member of a cluster with >1 member
+        for (int k = 0; k < K; ++k) {
+            if (counts[static_cast<size_t>(k)] > 0) continue;
+            float worst_v = 1.0e30f;
+            int worst_i = -1;
+            for (int i = 0; i < M; ++i) {
+                const int cur = assign[static_cast<size_t>(i)];
+                if (counts[static_cast<size_t>(cur)] > 1 && best_sc[static_cast<size_t>(i)] < worst_v) {
+                    worst_v = best_sc[static_cast<size_t>(i)];
+                    worst_i = i;
+                }
+            }
+            if (worst_i >= 0) {
+                --counts[static_cast<size_t>(assign[static_cast<size_t>(worst_i)])];
+                assign[static_cast<size_t>(worst_i)] = k;
+                best_sc[static_cast<size_t>(worst_i)] = 1.0f;
+                ++counts[static_cast<size_t>(k)];
+            }
+        }
+
+        if (it + 1 == iters) break;
+
+        for (int k = 0; k < K; ++k) {
+            buckets[static_cast<size_t>(k)].clear();
+            buckets[static_cast<size_t>(k)].reserve(static_cast<size_t>(counts[static_cast<size_t>(k)]));
+        }
+        for (int i = 0; i < M; ++i) {
+            buckets[static_cast<size_t>(assign[static_cast<size_t>(i)])].push_back(rows[static_cast<size_t>(i)]);
+        }
+
+        auto update_range = [&](int k0, int k1) {
+            for (int k = k0; k < k1; ++k) {
+                float* dst = C.data() + static_cast<size_t>(k) * n_in;
+                std::memset(dst, 0, static_cast<size_t>(n_in) * sizeof(float));
+                for (int r : buckets[static_cast<size_t>(k)]) {
+                    const float* xr = X + static_cast<size_t>(r) * n_in;
+                    for (int j = 0; j < n_in; ++j) dst[j] += xr[j];
+                }
+                double ss = 0.0;
+                for (int j = 0; j < n_in; ++j) ss += static_cast<double>(dst[j]) * static_cast<double>(dst[j]);
+                if (ss > 0.0) {
+                    const float inv = static_cast<float>(1.0 / std::sqrt(ss));
+                    for (int j = 0; j < n_in; ++j) dst[j] *= inv;
+                } else {
+                    dst[0] = 1.0f;
+                }
+            }
+        };
+
+        if (use_thr <= 1 || K < 4) {
+            update_range(0, K);
+        } else {
+            const int ut = std::min(use_thr, K);
+            std::vector<std::thread> pool;
+            pool.reserve(static_cast<size_t>(ut));
+            for (int t = 0; t < ut; ++t) {
+                const int k0 = (K * t) / ut;
+                const int k1 = (K * (t + 1)) / ut;
+                if (k0 < k1) pool.emplace_back(update_range, k0, k1);
+            }
+            for (auto& th : pool) th.join();
+        }
+    }
+}
+
+uint64_t fnv1a_update(uint64_t h, const void* data, size_t bytes) {
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < bytes; ++i) {
+        h ^= static_cast<uint64_t>(p[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+std::string resolve_vhead_cache_path(const Tensor& out_t, int target_k) {
+    std::string dir = env_str("INK_VHEAD_CACHE_DIR", "/mnt/storage_8tb_linux/downloads/vhead_cache");
+    if (dir.empty() || dir == "none") return "";
+    // Storage hygiene guardrail: never write cluster cache files onto /mnt/nvme_storage
+    if (dir.rfind("/mnt/nvme_storage", 0) == 0) {
+        std::fprintf(stderr, "ink: WARNING: ignoring INK_VHEAD_CACHE_DIR='%s' (NVMe cache forbidden); using in-memory build\n",
+                     dir.c_str());
+        return "";
+    }
+    uint64_t h = 14695981039346656037ULL;
+    const uint64_t meta[7] = {
+        static_cast<uint64_t>(NCARD),
+        static_cast<uint64_t>(N_VOCAB_PAD),
+        static_cast<uint64_t>(N_VOCAB_UNPAD),
+        static_cast<uint64_t>(N_EMB),
+        static_cast<uint64_t>(target_k),
+        static_cast<uint64_t>(out_t.type),
+        static_cast<uint64_t>(out_t.nbytes)
+    };
+    h = fnv1a_update(h, meta, sizeof(meta));
+    if (out_t.data && out_t.nbytes > 0) {
+        const size_t n = out_t.nbytes;
+        const size_t offs[4] = {0, n / 3, (2 * n) / 3, (n > 64) ? (n - 64) : 0};
+        for (size_t off : offs) {
+            const size_t len = std::min<size_t>(64, n - off);
+            h = fnv1a_update(h, out_t.data + off, len);
+        }
+    }
+    char fname[128];
+    std::snprintf(fname, sizeof(fname), "ink2_vhead_nc%d_k%d_%016llx.vhc1",
+                  NCARD, target_k, static_cast<unsigned long long>(h));
+    return dir + "/" + fname;
+}
+
+bool try_load_vhead_cache(const std::string& path, int target_k,
+                          std::vector<VHeadClusterSlice>& out_cards) {
+    if (path.empty()) return false;
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    auto rd = [&](void* p, size_t b) -> bool {
+        return b == 0 || std::fread(p, 1, b, f) == b;
+    };
+    char magic[4] = {};
+    int32_t hdr[4] = {};
+    if (!rd(magic, 4) || !rd(hdr, sizeof(hdr)) || std::memcmp(magic, "VHC1", 4) != 0 ||
+        hdr[0] != NCARD || hdr[1] != N_VOCAB_PAD || hdr[2] != N_EMB || hdr[3] != target_k) {
+        std::fclose(f);
+        return false;
+    }
+    std::vector<VHeadClusterSlice> slices(NCARD);
+    for (int c = 0; c < NCARD; ++c) {
+        const int exp_v0 = vocab_lo(NCARD, c);
+        const int exp_v1 = vocab_hi(NCARD, c);
+        const int exp_nout = exp_v1 - exp_v0;
+        const int exp_nvalid = (exp_v0 < N_VOCAB_UNPAD) ? std::min(exp_nout, N_VOCAB_UNPAD - exp_v0) : 0;
+        int32_t ch[4] = {};
+        if (!rd(ch, sizeof(ch)) || ch[0] != exp_v0 || ch[1] != exp_v1 || ch[2] != exp_nvalid ||
+            ch[3] <= 0 || ch[3] > std::max(1, exp_nvalid)) {
+            std::fclose(f);
+            return false;
+        }
+        const int k = ch[3];
+        auto& s = slices[static_cast<size_t>(c)];
+        s.n_clusters = k;
+        s.perm_to_vocab.resize(static_cast<size_t>(exp_nout));
+        s.vocab_to_local.resize(static_cast<size_t>(exp_nout));
+        s.cluster_off.resize(static_cast<size_t>(k) + 1);
+        s.cent_f16.resize(static_cast<size_t>(k) * N_EMB);
+        if (!rd(s.perm_to_vocab.data(), s.perm_to_vocab.size() * 4) ||
+            !rd(s.vocab_to_local.data(), s.vocab_to_local.size() * 4) ||
+            !rd(s.cluster_off.data(), s.cluster_off.size() * 4) ||
+            !rd(s.cent_f16.data(), s.cent_f16.size() * 2)) {
+            std::fclose(f);
+            return false;
+        }
+        if (s.cluster_off[0] != 0 || s.cluster_off[static_cast<size_t>(k)] != exp_nvalid) {
+            std::fclose(f);
+            return false;
+        }
+        for (int i = 0; i < k; ++i) {
+            if (s.cluster_off[static_cast<size_t>(i + 1)] < s.cluster_off[static_cast<size_t>(i)]) {
+                std::fclose(f);
+                return false;
+            }
+        }
+        for (int i = 0; i < exp_nout; ++i) {
+            const int p = s.vocab_to_local[static_cast<size_t>(i)];
+            if (p < 0 || p >= exp_nout || s.perm_to_vocab[static_cast<size_t>(p)] != i) {
+                std::fclose(f);
+                return false;
+            }
+            if (i < exp_nvalid && p >= exp_nvalid) {
+                std::fclose(f);
+                return false;
+            }
+        }
+    }
+    std::fclose(f);
+    out_cards = std::move(slices);
+    return true;
+}
+
+void try_save_vhead_cache(const std::string& path, int target_k,
+                          const std::vector<VHeadClusterSlice>& cards) {
+    if (path.empty()) return;
+    const size_t slash = path.find_last_of('/');
+    if (slash != std::string::npos) {
+        const std::string dir = path.substr(0, slash);
+#ifndef _WIN32
+        ::mkdir(dir.c_str(), 0755);
+#else
+        _mkdir(dir.c_str());
+#endif
+    }
+#ifndef _WIN32
+    const long pid = static_cast<long>(::getpid());
+#else
+    const long pid = static_cast<long>(_getpid());
+#endif
+    const std::string tmp = path + ".tmp." + std::to_string(pid);
+    std::FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) return;
+    bool ok = true;
+    auto wr = [&](const void* p, size_t b) {
+        if (ok && b && std::fwrite(p, 1, b, f) != b) ok = false;
+    };
+    const char magic[4] = {'V', 'H', 'C', '1'};
+    const int32_t hdr[4] = {NCARD, N_VOCAB_PAD, N_EMB, target_k};
+    wr(magic, 4);
+    wr(hdr, sizeof(hdr));
+    for (int c = 0; c < NCARD; ++c) {
+        const int v0 = vocab_lo(NCARD, c);
+        const int v1 = vocab_hi(NCARD, c);
+        const int n_valid = (v0 < N_VOCAB_UNPAD) ? std::min(v1 - v0, N_VOCAB_UNPAD - v0) : 0;
+        const auto& s = cards[static_cast<size_t>(c)];
+        const int32_t ch[4] = {v0, v1, n_valid, s.n_clusters};
+        wr(ch, sizeof(ch));
+        wr(s.perm_to_vocab.data(), s.perm_to_vocab.size() * 4);
+        wr(s.vocab_to_local.data(), s.vocab_to_local.size() * 4);
+        wr(s.cluster_off.data(), s.cluster_off.size() * 4);
+        wr(s.cent_f16.data(), s.cent_f16.size() * 2);
+    }
+    if (std::fclose(f) != 0) ok = false;
+    if (ok) {
+        if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+            std::remove(tmp.c_str());
+        }
+    } else {
+        std::remove(tmp.c_str());
+    }
+}
+
+void upload_vhead_6p2(CardModel& cm, const Tensor& out_t,
+                      const VHeadClusterSlice* cluster_opt, int max_pack_threads) {
+    const int rows = cm.n_vocab;
+    const int cols = N_EMB;
+    const size_t rb = out_t.row_bytes();
+    const uint8_t* src_slice = out_t.data + static_cast<size_t>(cm.vocab0) * rb;
+    const int32_t* perm = (cluster_opt && !cluster_opt->perm_to_vocab.empty())
+        ? cluster_opt->perm_to_vocab.data() : nullptr;
+    const int32_t* inv = (cluster_opt && !cluster_opt->vocab_to_local.empty())
+        ? cluster_opt->vocab_to_local.data() : nullptr;
+
+    const size_t row_hi_w = static_cast<size_t>(vhead_row_hi_words(cols));
+    const size_t row_lo_w = static_cast<size_t>(vhead_row_lo_words(cols));
+    const int nb = cols >> 5;
+
+    std::vector<uint32_t> hi(static_cast<size_t>(rows) * row_hi_w);
+    std::vector<uint32_t> lo(static_cast<size_t>(rows) * row_lo_w);
+    std::vector<uint16_t> d(static_cast<size_t>(rows) * nb);
+    std::vector<float2> row_meta(static_cast<size_t>(rows));
+
+    pack_q80_to_6p2_host(src_slice, rb, rows, cols, perm,
+                         hi.data(), lo.data(), d.data(), row_meta.data(), max_pack_threads);
+
+    auto put_bytes = [&](const void* src, size_t bytes, const char* tag) -> void* {
+        void* p = dev_alloc(cm, bytes);
+        ck(cudaMemcpy(p, src, bytes, cudaMemcpyHostToDevice), tag);
+        return p;
+    };
+
+    cm.lm_head = DW{};
+    cm.lm_head.type = T_Q8_0;
+    cm.lm_head.n_in = cols;
+    cm.lm_head.n_out = rows;
+    cm.lm_head.row_bytes = rb;
+
+    cm.lm_head_6p2 = VHead6p2{};
+    cm.lm_head_6p2.n_in = cols;
+    cm.lm_head_6p2.n_out = rows;
+    cm.lm_head_6p2.hi = reinterpret_cast<const uint32_t*>(
+        put_bytes(hi.data(), hi.size() * sizeof(uint32_t), "upload 6p2 hi"));
+    cm.lm_head_6p2.lo = reinterpret_cast<const uint32_t*>(
+        put_bytes(lo.data(), lo.size() * sizeof(uint32_t), "upload 6p2 lo"));
+    cm.lm_head_6p2.d = reinterpret_cast<const uint16_t*>(
+        put_bytes(d.data(), d.size() * sizeof(uint16_t), "upload 6p2 d"));
+    cm.lm_head_6p2.row_meta = put_bytes(row_meta.data(), row_meta.size() * sizeof(float2), "upload 6p2 meta");
+
+    if (perm && inv && cluster_opt && cluster_opt->n_clusters > 0) {
+        cm.lm_head_6p2.perm_to_vocab = reinterpret_cast<const int32_t*>(
+            put_bytes(perm, static_cast<size_t>(rows) * sizeof(int32_t), "upload 6p2 perm"));
+        cm.lm_head_6p2.vocab_to_local = reinterpret_cast<const int32_t*>(
+            put_bytes(inv, static_cast<size_t>(rows) * sizeof(int32_t), "upload 6p2 inv"));
+        cm.out_cent_f16 = reinterpret_cast<const uint16_t*>(
+            put_bytes(cluster_opt->cent_f16.data(),
+                      cluster_opt->cent_f16.size() * sizeof(uint16_t), "upload 6p2 cent_f16"));
+        cm.out_cluster_off = reinterpret_cast<const int32_t*>(
+            put_bytes(cluster_opt->cluster_off.data(),
+                      cluster_opt->cluster_off.size() * sizeof(int32_t), "upload 6p2 cluster_off"));
+        cm.out_n_clusters = cluster_opt->n_clusters;
+    }
+}
+
+}  // namespace
+
+void build_vhead_spherical_kmeans(const uint8_t* q8_base, size_t row_bytes,
+                                  int n_out, int n_valid, int n_in,
+                                  int target_k, uint32_t seed,
+                                  VHeadClusterSlice& out) {
+    if (n_out <= 0 || n_valid <= 0 || n_valid > n_out || n_in <= 0 || (n_in & 31) != 0) {
+        throw std::invalid_argument("build_vhead_spherical_kmeans: invalid dimensions");
+    }
+    const int K = std::min(std::max(1, target_k), n_valid);
+    const int nth = static_cast<int>(std::min<unsigned>(12u, std::max<unsigned>(1u, std::thread::hardware_concurrency())));
+
+    // 1. Parallel dequantize + L2-normalize valid rows [0, n_valid)
+    std::vector<float> X(static_cast<size_t>(n_valid) * static_cast<size_t>(n_in));
+    {
+        auto deq_worker = [&](int r0, int r1) {
+            for (int r = r0; r < r1; ++r) {
+                float* dst = X.data() + static_cast<size_t>(r) * n_in;
+                dequant_q8_0_row(q8_base + static_cast<size_t>(r) * row_bytes, dst, n_in);
+                double ss = 0.0;
+                for (int j = 0; j < n_in; ++j) ss += static_cast<double>(dst[j]) * static_cast<double>(dst[j]);
+                if (ss > 0.0) {
+                    const float inv = static_cast<float>(1.0 / std::sqrt(ss));
+                    for (int j = 0; j < n_in; ++j) dst[j] *= inv;
+                } else {
+                    std::memset(dst, 0, static_cast<size_t>(n_in) * sizeof(float));
+                    dst[0] = 1.0f;
+                }
+            }
+        };
+        if (nth <= 1 || n_valid < 512) {
+            deq_worker(0, n_valid);
+        } else {
+            std::vector<std::thread> pool;
+            pool.reserve(static_cast<size_t>(nth));
+            for (int t = 0; t < nth; ++t) {
+                const int r0 = static_cast<int>((static_cast<size_t>(n_valid) * t) / nth);
+                const int r1 = static_cast<int>((static_cast<size_t>(n_valid) * (t + 1)) / nth);
+                if (r0 < r1) pool.emplace_back(deq_worker, r0, r1);
+            }
+            for (auto& th : pool) th.join();
+        }
+    }
+
+    // 2. 2-level hierarchical spherical k-means (flat when K <= 64)
+    std::vector<std::vector<int32_t>> final_buckets(static_cast<size_t>(K));
+    if (K <= 64) {
+        std::vector<int> all_rows(static_cast<size_t>(n_valid));
+        std::iota(all_rows.begin(), all_rows.end(), 0);
+        std::vector<int> assign;
+        run_flat_spherical_kmeans(X.data(), all_rows, n_in, K, 12, seed, nth, assign);
+        for (int r = 0; r < n_valid; ++r) {
+            final_buckets[static_cast<size_t>(assign[static_cast<size_t>(r)])].push_back(r);
+        }
+    } else {
+        const int K1 = std::min(32, std::max(2, K / 16));
+        std::vector<int> all_rows(static_cast<size_t>(n_valid));
+        std::iota(all_rows.begin(), all_rows.end(), 0);
+        std::vector<int> c_assign;
+        run_flat_spherical_kmeans(X.data(), all_rows, n_in, K1, 8, seed, nth, c_assign);
+
+        std::vector<std::vector<int>> coarse(static_cast<size_t>(K1));
+        for (int r = 0; r < n_valid; ++r) {
+            coarse[static_cast<size_t>(c_assign[static_cast<size_t>(r)])].push_back(r);
+        }
+
+        // Proportional subcluster budget k2[c] >= 1, <= coarse[c].size(), sum(k2) == K
+        std::vector<int> k2(static_cast<size_t>(K1), 1);
+        int rem = K - K1;
+        for (int c = 0; c < K1 && rem > 0; ++c) {
+            const int cap = static_cast<int>(coarse[static_cast<size_t>(c)].size()) - 1;
+            const int share = static_cast<int>((static_cast<int64_t>(K - K1) *
+                                                static_cast<int64_t>(coarse[static_cast<size_t>(c)].size())) / n_valid);
+            const int add = std::min(rem, std::min(cap, std::max(0, share)));
+            k2[static_cast<size_t>(c)] += add;
+            rem -= add;
+        }
+        while (rem > 0) {
+            int best_c = -1;
+            double best_ratio = -1.0;
+            for (int c = 0; c < K1; ++c) {
+                const int sz = static_cast<int>(coarse[static_cast<size_t>(c)].size());
+                if (k2[static_cast<size_t>(c)] < sz) {
+                    const double ratio = static_cast<double>(sz) / static_cast<double>(k2[static_cast<size_t>(c)]);
+                    if (ratio > best_ratio) { best_ratio = ratio; best_c = c; }
+                }
+            }
+            if (best_c < 0) break;
+            ++k2[static_cast<size_t>(best_c)];
+            --rem;
+        }
+
+        std::vector<int> k2_off(static_cast<size_t>(K1) + 1, 0);
+        for (int c = 0; c < K1; ++c) {
+            k2_off[static_cast<size_t>(c + 1)] = k2_off[static_cast<size_t>(c)] + k2[static_cast<size_t>(c)];
+        }
+
+        std::atomic<int> next_c{0};
+        auto fine_worker = [&]() {
+            while (true) {
+                const int c = next_c.fetch_add(1, std::memory_order_relaxed);
+                if (c >= K1) break;
+                const auto& bucket = coarse[static_cast<size_t>(c)];
+                const int kc = k2[static_cast<size_t>(c)];
+                const int base = k2_off[static_cast<size_t>(c)];
+                std::vector<int> sub_assign;
+                run_flat_spherical_kmeans(X.data(), bucket, n_in, kc, 10,
+                                          seed ^ static_cast<uint32_t>((c + 1) * 2654435761u), 1, sub_assign);
+                for (size_t i = 0; i < bucket.size(); ++i) {
+                    final_buckets[static_cast<size_t>(base + sub_assign[i])].push_back(bucket[i]);
+                }
+            }
+        };
+        const int ft = std::min(nth, K1);
+        std::vector<std::thread> pool;
+        pool.reserve(static_cast<size_t>(ft));
+        for (int t = 0; t < ft; ++t) pool.emplace_back(fine_worker);
+        for (auto& th : pool) th.join();
+    }
+
+    // 3. Build contiguous permutation (valid rows [0, n_valid) grouped by cluster; padded [n_valid, n_out) identity)
+    out.n_clusters = K;
+    out.perm_to_vocab.assign(static_cast<size_t>(n_out), 0);
+    out.vocab_to_local.assign(static_cast<size_t>(n_out), -1);
+    out.cluster_off.assign(static_cast<size_t>(K) + 1, 0);
+    int pos = 0;
+    for (int k = 0; k < K; ++k) {
+        out.cluster_off[static_cast<size_t>(k)] = pos;
+        for (int32_t u : final_buckets[static_cast<size_t>(k)]) {
+            out.perm_to_vocab[static_cast<size_t>(pos)] = u;
+            out.vocab_to_local[static_cast<size_t>(u)] = pos;
+            ++pos;
+        }
+    }
+    out.cluster_off[static_cast<size_t>(K)] = pos;
+    if (pos != n_valid) {
+        throw std::runtime_error("build_vhead_spherical_kmeans: cluster count mismatch");
+    }
+    for (int r = n_valid; r < n_out; ++r) {
+        out.perm_to_vocab[static_cast<size_t>(r)] = r;
+        out.vocab_to_local[static_cast<size_t>(r)] = r;
+    }
+    for (int i = 0; i < n_out; ++i) {
+        const int p = out.vocab_to_local[static_cast<size_t>(i)];
+        if (p < 0 || p >= n_out || out.perm_to_vocab[static_cast<size_t>(p)] != i) {
+            throw std::runtime_error("build_vhead_spherical_kmeans: permutation bijection failed");
+        }
+    }
+
+    // 4. Deterministic FP64-accumulated L2-normalized FP16 centroids
+    out.cent_f16.assign(static_cast<size_t>(K) * static_cast<size_t>(n_in), 0);
+    auto cent_worker = [&](int k0, int k1) {
+        std::vector<double> acc(static_cast<size_t>(n_in));
+        for (int k = k0; k < k1; ++k) {
+            std::fill(acc.begin(), acc.end(), 0.0);
+            for (int32_t u : final_buckets[static_cast<size_t>(k)]) {
+                const float* xr = X.data() + static_cast<size_t>(u) * n_in;
+                for (int j = 0; j < n_in; ++j) acc[static_cast<size_t>(j)] += static_cast<double>(xr[j]);
+            }
+            double ss = 0.0;
+            for (int j = 0; j < n_in; ++j) ss += acc[static_cast<size_t>(j)] * acc[static_cast<size_t>(j)];
+            uint16_t* dst = out.cent_f16.data() + static_cast<size_t>(k) * n_in;
+            if (ss > 0.0) {
+                const double inv = 1.0 / std::sqrt(ss);
+                for (int j = 0; j < n_in; ++j) {
+                    dst[j] = f32_to_f16_host(static_cast<float>(acc[static_cast<size_t>(j)] * inv));
+                }
+            } else {
+                dst[0] = f32_to_f16_host(1.0f);
+            }
+        }
+    };
+    if (nth <= 1 || K < 8) {
+        cent_worker(0, K);
+    } else {
+        const int ct = std::min(nth, K);
+        std::vector<std::thread> pool;
+        pool.reserve(static_cast<size_t>(ct));
+        for (int t = 0; t < ct; ++t) {
+            const int k0 = (K * t) / ct;
+            const int k1 = (K * (t + 1)) / ct;
+            if (k0 < k1) pool.emplace_back(cent_worker, k0, k1);
+        }
+        for (auto& th : pool) th.join();
+    }
+}
+
+namespace {
+
+void load_or_build_vhead_clusters(const Tensor& out_t, int target_k,
+                                  std::vector<VHeadClusterSlice>& out_cards) {
+    const std::string cache_path = resolve_vhead_cache_path(out_t, target_k);
+    const auto t0 = std::chrono::steady_clock::now();
+    if (try_load_vhead_cache(cache_path, target_k, out_cards)) {
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        std::fprintf(stderr, "ink: VHead6p2 clusters loaded from cache (%d clusters/card, %.1f ms): %s\n",
+                     out_cards[0].n_clusters, ms, cache_path.c_str());
+        return;
+    }
+
+    out_cards.resize(NCARD);
+    const size_t rb = out_t.row_bytes();
+    for (int c = 0; c < NCARD; ++c) {
+        const int v0 = vocab_lo(NCARD, c);
+        const int v1 = vocab_hi(NCARD, c);
+        const int n_out = v1 - v0;
+        const int n_valid = (v0 < N_VOCAB_UNPAD) ? std::min(n_out, N_VOCAB_UNPAD - v0) : 0;
+        if (n_valid > 0) {
+            build_vhead_spherical_kmeans(out_t.data + static_cast<size_t>(v0) * rb, rb,
+                                         n_out, n_valid, N_EMB, target_k,
+                                         0x494E4B32u + static_cast<uint32_t>(c) * 1009u,
+                                         out_cards[static_cast<size_t>(c)]);
+        }
+    }
+    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    try_save_vhead_cache(cache_path, target_k, out_cards);
+    std::fprintf(stderr, "ink: VHead6p2 clusters built in %.2f s (%d clusters/card%s%s)\n",
+                 s, out_cards[0].n_clusters,
+                 cache_path.empty() ? "" : ", cached -> ",
+                 cache_path.empty() ? "" : cache_path.c_str());
+}
+
 }  // namespace
 
 InklingModel::InklingModel(const std::string& gguf_path, const ModelOpts& opts) : g_(gguf_path) {
@@ -581,9 +1210,25 @@ void InklingModel::load_weights(const ModelOpts& opts) {
         }
     }
 
+    // Decide lossless 6+2 LM head mode (default ON on Q8_0 output.weight; INK_VHEAD_6P2=0 falls back to Q8S)
+    const Tensor& out_t = g_.t("output.weight");
+    const bool want_6p2 = (opts.vhead_6p2 >= 0) ? (opts.vhead_6p2 != 0) : env_flag("INK_VHEAD_6P2", true);
+    const bool use_6p2 = want_6p2 && (out_t.type == T_Q8_0) && ((N_EMB & 255) == 0);
+    const bool want_clusters = use_6p2 &&
+        (opts.vhead_clusters || env_flag("INK_VHEAD_CLUSTERS", false) || env_int("INK_DS_FASTHEAD", 0) > 0);
+    const int target_clusters = std::max(1, opts.vhead_n_clusters);
+    std::vector<VHeadClusterSlice> card_clusters;
+    if (want_clusters) {
+        load_or_build_vhead_clusters(out_t, target_clusters, card_clusters);
+    }
+    std::fprintf(stderr, "ink: lm_head mode -> %s%s\n",
+                 use_6p2 ? "VHead6p2 lossless 6+2 split-plane (0 MiB extra weight VRAM)" : "legacy dense (Q8S/Q6_K)",
+                 want_clusters ? " + spherical k-means clusters" : "");
+
     // Parallel load per card (non-MoE weights first so we measure exact free VRAM before ExpertCache!)
     std::vector<std::exception_ptr> errs(NCARD, nullptr);
     std::vector<std::thread> ths;
+    const int pack_thr_per_card = std::max(1, 12 / NCARD);
     for (int c = 0; c < NCARD; ++c) {
         ths.emplace_back([&, c]() {
             try {
@@ -599,7 +1244,12 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                 cm.vocab0  = vocab_lo(NCARD, c);
                 cm.vocab1  = vocab_hi(NCARD, c);
                 cm.n_vocab = cm.vocab1 - cm.vocab0;
-                cm.lm_head = upload_dense_slice(cm, g_.t("output.weight"), cm.vocab0, cm.vocab1, 0, N_EMB);
+                if (use_6p2) {
+                    const VHeadClusterSlice* cs = want_clusters ? &card_clusters[static_cast<size_t>(c)] : nullptr;
+                    upload_vhead_6p2(cm, out_t, cs, pack_thr_per_card);
+                } else {
+                    cm.lm_head = upload_dense_slice(cm, out_t, cm.vocab0, cm.vocab1, 0, N_EMB);
+                }
 
                 // Looped core controllers (phys layers 6..17, replicated)
                 cm.loop_ctrls.resize(LOOP_CORE_LEN);

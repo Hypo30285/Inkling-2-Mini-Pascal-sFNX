@@ -40,7 +40,7 @@ $(call stamp,build/ncard,$(INK_NCARD))
 CORE_HDRS := src/platform.hpp src/sm61_ops.cuh src/card_check.hpp src/gguf.hpp \
              src/pf_ring_plan.hpp src/peer_ring.cuh src/peer_probe.hpp src/model.hpp
 
-KERNEL_HDRS := src/inkling_kernels.cuh src/inkling_dense_opt.cuh src/inkling_attn.cuh src/inkling_moe.cuh
+KERNEL_HDRS := src/inkling_kernels.cuh src/inkling_dense_opt.cuh src/inkling_attn.cuh src/inkling_moe.cuh src/lm_head_6p2.cuh
 
 CORE_OBJS := build/gguf.o build/peer_probe.o build/model.o
 ENGINE_OBJS := $(CORE_OBJS) build/dspark.o build/prefill.o build/engine.o
@@ -62,7 +62,7 @@ build/gguf.o: src/gguf.cpp src/gguf.hpp src/platform.hpp build/ncard
 build/peer_probe.o: src/peer_probe.cu src/peer_probe.hpp src/peer_ring.cuh src/sm61_ops.cuh build/ncard
 	$(NVCC) $(NVFLAGS) -c $< -o $@
 
-build/model.o: src/model.cpp $(CORE_HDRS) build/ncard
+build/model.o: src/model.cpp $(CORE_HDRS) src/lm_head_6p2.cuh src/sampler.hpp build/ncard
 	$(HOSTCXX) $(CXXFLAGS) -c $< -o $@
 
 build/dspark.o: src/dspark.cu src/dspark.hpp $(CORE_HDRS) $(KERNEL_HDRS) build/ncard
