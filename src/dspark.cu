@@ -358,43 +358,75 @@ k_ds_inject_kv(const float* __restrict__ k_buf, const float* __restrict__ v_buf,
 }
 
 // Optional residual add (hidden += bo) + RMSNorm(hidden, w) -> optional F32 dst + optional Split-Q8 (xq, xd).
-// Grid: B blocks, Block: 256 threads.
+// Vectorized float4 loads/stores (N_EMB = 2304 = 576 float4s = 72 Q8 blocks) + packed 4B int8 stores.
+// Grid: B blocks, Block: 256 threads (8 warps, 8 lanes per 32-elem Q8 block -> 32 blocks/pass).
 __global__ void __launch_bounds__(256)
 k_ds_res_rms_norm_q8(float* __restrict__ hidden, const float* __restrict__ bo,
                      const float* __restrict__ w, float* __restrict__ dst_opt,
                      int8_t* __restrict__ xq_opt, float* __restrict__ xd_opt, float eps) {
+    static_assert((N_EMB % 128) == 0 && (N_EMB / 32) <= 96,
+                  "k_ds_res_rms_norm_q8 assumes N_EMB <= 3072 divisible by 128");
     __shared__ float sh[8];
     const int t = blockIdx.x;
     const int warp = threadIdx.x >> 5;
     const int lane = threadIdx.x & 31;
+    const int sub = lane & 7;               // 0..7 (4 contiguous floats per lane = 32 floats / 8 lanes)
+    const int bl0 = warp * 4 + (lane >> 3); // 0..31
     const size_t row_off = (size_t) t * N_EMB;
 
-    float v[9];
+    float4 v[3];
     float ss = 0.0f;
 #pragma unroll
-    for (int k = 0; k < 9; ++k) {
-        const int idx = (warp + k * 8) * 32 + lane;
-        float x = hidden[row_off + idx];
-        if (bo) {
-            x += bo[row_off + idx];
-            hidden[row_off + idx] = x;
+    for (int k = 0; k < 3; ++k) {
+        const int bl = k * 32 + bl0;
+        if (k < 2 || bl < (N_EMB / 32)) {
+            const int idx4 = bl * 32 + sub * 4;
+            float4 x = *reinterpret_cast<const float4*>(hidden + row_off + idx4);
+            if (bo) {
+                const float4 b4 = __ldg(reinterpret_cast<const float4*>(bo + row_off + idx4));
+                x.x += b4.x;
+                x.y += b4.y;
+                x.z += b4.z;
+                x.w += b4.w;
+                *reinterpret_cast<float4*>(hidden + row_off + idx4) = x;
+            }
+            v[k] = x;
+            ss = fmaf(x.x, x.x, fmaf(x.y, x.y, fmaf(x.z, x.z, fmaf(x.w, x.w, ss))));
         }
-        v[k] = x;
-        ss = fmaf(x, x, ss);
     }
     const float inv = rsqrtf(ds_block_sum256(ss, sh) / (float) N_EMB + eps);
 #pragma unroll
-    for (int k = 0; k < 9; ++k) {
-        const int bl = warp + k * 8;
-        const int idx = bl * 32 + lane;
-        const float y = v[k] * inv * w[idx];
-        if (dst_opt) dst_opt[row_off + idx] = y;
-        if (xq_opt) {
-            const float amax = warp_max(fabsf(y));
-            const float d = amax / 127.0f;
-            const int q = (amax > 0.0f) ? max(-127, min(127, __float2int_rn(y / d))) : 0;
-            xq_opt[row_off + idx] = (int8_t) q;
-            if (lane == 0) xd_opt[(size_t) t * (N_EMB / 32) + bl] = d;
+    for (int k = 0; k < 3; ++k) {
+        const int bl = k * 32 + bl0;
+        if (k < 2 || bl < (N_EMB / 32)) {
+            const int idx4 = bl * 32 + sub * 4;
+            const float4 w4 = __ldg(reinterpret_cast<const float4*>(w + idx4));
+            float4 y;
+            y.x = v[k].x * inv * w4.x;
+            y.y = v[k].y * inv * w4.y;
+            y.z = v[k].z * inv * w4.z;
+            y.w = v[k].w * inv * w4.w;
+            if (dst_opt) {
+                *reinterpret_cast<float4*>(dst_opt + row_off + idx4) = y;
+            }
+            if (xq_opt) {
+                float a = fmaxf(fmaxf(fabsf(y.x), fabsf(y.y)), fmaxf(fabsf(y.z), fabsf(y.w)));
+                a = fmaxf(a, __shfl_xor_sync(0xffffffffu, a, 4));
+                a = fmaxf(a, __shfl_xor_sync(0xffffffffu, a, 2));
+                a = fmaxf(a, __shfl_xor_sync(0xffffffffu, a, 1));
+                const float d = a / 127.0f;
+                const float inv_d = (a > 0.0f) ? (127.0f / a) : 0.0f;
+                const int q0 = max(-127, min(127, __float2int_rn(y.x * inv_d)));
+                const int q1 = max(-127, min(127, __float2int_rn(y.y * inv_d)));
+                const int q2 = max(-127, min(127, __float2int_rn(y.z * inv_d)));
+                const int q3 = max(-127, min(127, __float2int_rn(y.w * inv_d)));
+                const uint32_t packed = (uint32_t) (q0 & 0xFF)
+                                      | ((uint32_t) (q1 & 0xFF) << 8)
+                                      | ((uint32_t) (q2 & 0xFF) << 16)
+                                      | ((uint32_t) (q3 & 0xFF) << 24);
+                *reinterpret_cast<uint32_t*>(xq_opt + row_off + idx4) = packed;
+                if (sub == 0) xd_opt[(size_t) t * (N_EMB / 32) + bl] = d;
+            }
         }
     }
 }
@@ -410,10 +442,11 @@ k_ds_f32_to_q8(const float* __restrict__ src, int8_t* __restrict__ xq,
     const int lane = threadIdx.x & 31;
     const int t = blockIdx.y;
     const int idx = bl * 32 + lane;
-    const float y = src[(size_t) t * n_in + idx];
+    const float y = __ldg(src + (size_t) t * n_in + idx);
     const float amax = warp_max(fabsf(y));
     const float d = amax / 127.0f;
-    const int q = (amax > 0.0f) ? max(-127, min(127, __float2int_rn(y / d))) : 0;
+    const float inv_d = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+    const int q = max(-127, min(127, __float2int_rn(y * inv_d)));
     xq[(size_t) t * n_in + idx] = (int8_t) q;
     if (lane == 0) xd[(size_t) t * nb + bl] = d;
 }
@@ -429,13 +462,15 @@ k_ds_swiglu_q8(const float* __restrict__ gate, const float* __restrict__ up,
     const int lane = threadIdx.x & 31;
     const int t = blockIdx.y;
     const int idx = bl * 32 + lane;
-    const float g = gate[(size_t) t * ff_card + idx];
-    const float u = up[(size_t) t * ff_card + idx];
+    const size_t off = (size_t) t * ff_card + idx;
+    const float g = __ldg(gate + off);
+    const float u = __ldg(up + off);
     const float y = (g / (1.0f + expf(-g))) * u;
     const float amax = warp_max(fabsf(y));
     const float d = amax / 127.0f;
-    const int q = (amax > 0.0f) ? max(-127, min(127, __float2int_rn(y / d))) : 0;
-    xq[(size_t) t * ff_card + idx] = (int8_t) q;
+    const float inv_d = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+    const int q = max(-127, min(127, __float2int_rn(y * inv_d)));
+    xq[off] = (int8_t) q;
     if (lane == 0) xd[(size_t) t * nb + bl] = d;
 }
 
@@ -607,10 +642,67 @@ k_ds_attn(const float* __restrict__ q_buf,
     }
 }
 
+// Pure-Pascal sm_61 __dp4a Split-Q8S T=1 GEMV (R_WARP=2 rows/warp, 2 warps/CTA = 4 rows/CTA).
+// 16-byte int4 __ldg loads (512 B/warp step) + 4x __dp4a per fmaf + 2x activation reuse & SM wave balance
+// (192 CTAs for joint_proj [768, 5120] and 128 CTAs for wk_ctx/wv_ctx [512, 2304] across 30 SMs).
+// Grid: (n_out + 2 * R_WARP - 1) / (2 * R_WARP), Block: 64.
+template <int R_WARP>
+__global__ void __launch_bounds__(64, 24)
+k_ds_gemm_q8s_t1(Q8S W, const int8_t* __restrict__ xq, const float* __restrict__ xd,
+                 float* __restrict__ out, int n_out, int n_in) {
+    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    const int row0 = (blockIdx.x * 2 + warp) * R_WARP;
+    if (row0 >= n_out) return;
+
+    const int nb = n_in >> 5;
+    const int8_t* wq_r[R_WARP];
+    const uint16_t* wd_r[R_WARP];
+    float acc[R_WARP];
+#pragma unroll
+    for (int r = 0; r < R_WARP; ++r) {
+        const int row = min(row0 + r, n_out - 1);
+        wq_r[r] = W.q + (size_t) row * n_in;
+        wd_r[r] = W.d + (size_t) row * nb;
+        acc[r] = 0.0f;
+    }
+
+#pragma unroll 2
+    for (int c = lane * 16; c < n_in; c += 512) {
+        const int b = c >> 5;
+        const int4 av = __ldg(reinterpret_cast<const int4*>(xq + c));
+        const float da = __ldg(xd + b);
+        int4 wv[R_WARP];
+        float dw[R_WARP];
+#pragma unroll
+        for (int r = 0; r < R_WARP; ++r) {
+            wv[r] = __ldg(reinterpret_cast<const int4*>(wq_r[r] + c));
+            dw[r] = __half2float(__ushort_as_half(__ldg(wd_r[r] + b)));
+        }
+#pragma unroll
+        for (int r = 0; r < R_WARP; ++r) {
+            int dp = __dp4a(wv[r].x, av.x, 0);
+            dp = __dp4a(wv[r].y, av.y, dp);
+            dp = __dp4a(wv[r].z, av.z, dp);
+            dp = __dp4a(wv[r].w, av.w, dp);
+            acc[r] = fmaf(dw[r] * da, (float) dp, acc[r]);
+        }
+    }
+
+#pragma unroll
+    for (int r = 0; r < R_WARP; ++r) {
+        const int row = row0 + r;
+        if (row >= n_out) break;
+        const float s = warp_sum(acc[r]);
+        if (lane == 0) out[row] = s;
+    }
+}
+
 // Pure-Pascal sm_61 __dp4a Split-Q8S Batched GEMM (1 warp per output row, T <= TMAX rows).
-// 8 lanes per 32-element block -> 32 lanes = 4 blocks = 128-byte coalesced int4-aligned loads.
+// 16-byte int4 __ldg loads (32 lanes = 512 B/step; tail lane < (n_in%512)/16 handled cleanly for
+// N_EMB=2304, Q_DIM_CARD, DS_FF_CARD, DS_JOINT_IN) + 4x __dp4a per fmaf + compile-time unrolled T!
 // Grid: (n_out + 7) / 8, Block: 256 (8 warps = 8 rows).
-template <int TMAX>
+template <int TMAX, bool EXACT_T = false>
 __global__ void __launch_bounds__(256)
 k_ds_gemm_q8s(Q8S W, const int8_t* __restrict__ xq, const float* __restrict__ xd,
               float* __restrict__ out, int n_out, int n_in, int T) {
@@ -618,11 +710,11 @@ k_ds_gemm_q8s(Q8S W, const int8_t* __restrict__ xq, const float* __restrict__ xd
     const int lane = threadIdx.x & 31;
     const int r = blockIdx.x * 8 + warp;
     if (r >= n_out) return;
+    if constexpr (!EXACT_T) {
+        if (T <= 0) return;
+    }
 
     const int nb = n_in >> 5;
-    const int b_loc = lane >> 3;  // 0..3
-    const int k4 = lane & 7;      // 0..7 (4 int8s per lane)
-
     const int8_t* wq_row = W.q + (size_t) r * n_in;
     const uint16_t* wd_row = W.d + (size_t) r * nb;
 
@@ -630,33 +722,32 @@ k_ds_gemm_q8s(Q8S W, const int8_t* __restrict__ xq, const float* __restrict__ xd
 #pragma unroll
     for (int t = 0; t < TMAX; ++t) acc[t] = 0.0f;
 
-    for (int b0 = 0; b0 < nb; b0 += 4) {
-        const int b = b0 + b_loc;
-        if (b < nb) {
-            const int w4 = *reinterpret_cast<const int*>(wq_row + b * 32 + k4 * 4);
-            const float wd = __half2float(__ushort_as_half(wd_row[b]));
-            if constexpr (TMAX == 1) {
-                const int x4 = *reinterpret_cast<const int*>(xq + b * 32 + k4 * 4);
-                const int dp = __dp4a(w4, x4, 0);
-                acc[0] = fmaf((float) dp, wd * xd[b], acc[0]);
-            } else {
-                for (int t = 0; t < T; ++t) {
-                    const int x4 = *reinterpret_cast<const int*>(xq + (size_t) t * n_in + b * 32 + k4 * 4);
-                    const int dp = __dp4a(w4, x4, 0);
-                    acc[t] = fmaf((float) dp, wd * xd[(size_t) t * nb + b], acc[t]);
-                }
+    for (int c = lane * 16; c < n_in; c += 512) {
+        const int b = c >> 5;
+        const int4 wv = __ldg(reinterpret_cast<const int4*>(wq_row + c));
+        const float dw = __half2float(__ushort_as_half(__ldg(wd_row + b)));
+#pragma unroll
+        for (int t = 0; t < TMAX; ++t) {
+            if constexpr (!EXACT_T) {
+                if (t >= T) break;
             }
+            const int4 av = __ldg(reinterpret_cast<const int4*>(xq + (size_t) t * n_in + c));
+            const float da = __ldg(xd + (size_t) t * nb + b);
+            int dp = __dp4a(wv.x, av.x, 0);
+            dp = __dp4a(wv.y, av.y, dp);
+            dp = __dp4a(wv.z, av.z, dp);
+            dp = __dp4a(wv.w, av.w, dp);
+            acc[t] = fmaf(dw * da, (float) dp, acc[t]);
         }
     }
 
-    if constexpr (TMAX == 1) {
-        const float s = warp_sum(acc[0]);
-        if (lane == 0) out[r] = s;
-    } else {
-        for (int t = 0; t < T; ++t) {
-            const float s = warp_sum(acc[t]);
-            if (lane == 0) out[(size_t) t * n_out + r] = s;
+#pragma unroll
+    for (int t = 0; t < TMAX; ++t) {
+        if constexpr (!EXACT_T) {
+            if (t >= T) break;
         }
+        const float s = warp_sum(acc[t]);
+        if (lane == 0) out[(size_t) t * n_out + r] = s;
     }
 }
 
@@ -856,17 +947,30 @@ __global__ void __launch_bounds__(256) k_ds_apply_pen(
 
 void launch_gemm_q8s(const DW& w, const int8_t* xq, const float* xd,
                      float* out, int T, cudaStream_t st) {
-    const int grid = (w.n_out + 7) / 8;
-    if (T == 1) {
-        k_ds_gemm_q8s<1><<<grid, 256, 0, st>>>(w.q8s, xq, xd, out, w.n_out, w.n_in, 1);
-    } else if (T <= 8) {
-        k_ds_gemm_q8s<8><<<grid, 256, 0, st>>>(w.q8s, xq, xd, out, w.n_out, w.n_in, T);
+    auto launch_tile = [&](const int8_t* xqt, const float* xdt, float* outt, int cur) {
+        if (cur == 1) {
+            const int grid1 = (w.n_out + 3) / 4;
+            k_ds_gemm_q8s_t1<2><<<grid1, 64, 0, st>>>(w.q8s, xqt, xdt, outt, w.n_out, w.n_in);
+        } else if (cur == 8) {
+            const int grid = (w.n_out + 7) / 8;
+            k_ds_gemm_q8s<8, true><<<grid, 256, 0, st>>>(w.q8s, xqt, xdt, outt, w.n_out, w.n_in, 8);
+        } else if (cur == 7) {
+            const int grid = (w.n_out + 7) / 8;
+            k_ds_gemm_q8s<7, true><<<grid, 256, 0, st>>>(w.q8s, xqt, xdt, outt, w.n_out, w.n_in, 7);
+        } else {
+            const int grid = (w.n_out + 7) / 8;
+            k_ds_gemm_q8s<8, false><<<grid, 256, 0, st>>>(w.q8s, xqt, xdt, outt, w.n_out, w.n_in, cur);
+        }
+    };
+
+    if (T <= 8) {
+        launch_tile(xq, xd, out, T);
     } else {
         for (int off = 0; off < T; off += 8) {
             const int cur = std::min(8, T - off);
-            k_ds_gemm_q8s<8><<<grid, 256, 0, st>>>(
-                w.q8s, xq + (size_t) off * w.n_in, xd + (size_t) off * (w.n_in / 32),
-                out + (size_t) off * w.n_out, w.n_out, w.n_in, cur);
+            launch_tile(xq + (size_t) off * w.n_in,
+                        xd + (size_t) off * (w.n_in / 32),
+                        out + (size_t) off * w.n_out, cur);
         }
     }
 }
