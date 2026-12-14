@@ -63,10 +63,11 @@ struct CardWork {
     float* ctrl_g = nullptr;            // [INK_MAXT * N_EMB]
     float* ctrl_f = nullptr;            // [INK_MAXT * N_EMB]
 
-    // Quantized activation twins (Split int8 + float scale, reused for every GEMV/MoE)
+    // Quantized activation twins (Split int8 + float scale + exact int32 block sum, reused for every GEMV/MoE)
     int8_t* xq = nullptr;               // [INK_MAXT * 2 * N_EMB]
     float* xd = nullptr;                // [INK_MAXT * (2 * N_EMB / 32)]
-    BlockQ8_1* xq81 = nullptr;          // [INK_MAXT * (N_EMB / 32)] (for Q4_K / Q6_K kernels)
+    int* xsum = nullptr;                // [INK_MAXT * (2 * N_EMB / 32)] (exact int32 block sums for Q4_K)
+    BlockQ8_1* xq81 = nullptr;          // [INK_MAXT * (N_EMB / 32)] (for dense Q6_K kernels)
 
     // Attention scratch
     float* q_buf = nullptr;             // [INK_MAXT * Q_DIM_CARD]
@@ -94,6 +95,8 @@ struct CardWork {
     float* bo_buf = nullptr;            // [INK_MAXT * N_EMB]
     int* moe_exp_cnt = nullptr;         // [N_EXP] unique-expert counts (T > 1 grouping)
     int* moe_exp_pairs = nullptr;       // [N_EXP * 32] grouped pair indices (verify & prefill)
+    int* moe_active_exp = nullptr;      // [N_EXP] compacted active expert IDs (T > 1)
+    int* moe_n_active = nullptr;        // [1] active expert count (GPU-side, CUDA-Graph safe)
 
     // LM head & argmax/top-k/penalty scratch
     float* head_logits = nullptr;       // [INK_MAXT * n_vocab_card]

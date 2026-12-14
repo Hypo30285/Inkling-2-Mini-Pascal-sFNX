@@ -1976,6 +1976,466 @@ void test_dspark_kernels() {
     ck(cudaStreamDestroy(st), "destroy dspark test stream");
 }
 
+void test_stage3_moe() {
+    std::printf("\n--- [6] Stage 3 MoE: Active-Expert Compaction, Exact xsum, Q6K/Q4K Grouped, Down LPR Sweep, float4 Weighted Sum ---\n");
+    ck(cudaSetDevice(0), "s3 setdev");
+    cudaStream_t st = nullptr;
+    ck(cudaStreamCreate(&st), "s3 stream");
+    Rng rng(0x57a6e300ULL);
+
+    // (a) k_moe_group_pairs active-expert compaction across all 4 warps (0..127) and T in {2, 4, 8, 16}
+    {
+        int *d_top = nullptr, *d_cnt = nullptr, *d_pairs = nullptr, *d_active = nullptr, *d_nact = nullptr;
+        ck(cudaMalloc(&d_top, 16 * TOP_K * sizeof(int)), "m top");
+        ck(cudaMalloc(&d_cnt, N_EXP * sizeof(int)), "m cnt");
+        ck(cudaMalloc(&d_pairs, N_EXP * MOE_GRP_STRIDE * sizeof(int)), "m pairs");
+        ck(cudaMalloc(&d_active, N_EXP * sizeof(int)), "m active");
+        ck(cudaMalloc(&d_nact, sizeof(int)), "m nact");
+
+        bool all_ok = true;
+        int checked_cases = 0;
+        const int test_Ts[] = {2, 4, 8, 16};
+        for (int T : test_Ts) {
+            const int n_pairs = T * TOP_K;
+            std::vector<int> h_top(n_pairs);
+            // Force boundary experts across all 4 warps + heavy collisions (cnt > 4)
+            const int hot_pool[12] = {0, 1, 31, 32, 33, 63, 64, 65, 95, 96, 126, 127};
+            for (int t = 0; t < T; ++t) {
+                std::vector<int> used(N_EXP, 0);
+                for (int k = 0; k < TOP_K; ++k) {
+                    int e = (k < 4) ? hot_pool[(t * 3 + k) % 12] : (int) (rng.next_u32() % (uint32_t) N_EXP);
+                    while (used[e]) e = (e + 1) % N_EXP;
+                    used[e] = 1;
+                    h_top[t * TOP_K + k] = e;
+                }
+            }
+            ck(cudaMemcpy(d_top, h_top.data(), (size_t) n_pairs * sizeof(int), cudaMemcpyHostToDevice), "c top");
+            ck(cudaMemsetAsync(d_active, 0xFF, N_EXP * sizeof(int), st), "poison active");
+            ck(cudaMemsetAsync(d_nact, 0xFF, sizeof(int), st), "poison nact");
+            moe_group_pairs(d_top, T, d_cnt, d_pairs, st, d_active, d_nact);
+            ck(cudaStreamSynchronize(st), "sync grp");
+
+            std::vector<int> got_cnt(N_EXP), got_pairs(N_EXP * MOE_GRP_STRIDE), got_active(N_EXP);
+            int got_nact = -1;
+            ck(cudaMemcpy(got_cnt.data(), d_cnt, N_EXP * sizeof(int), cudaMemcpyDeviceToHost), "d2h cnt");
+            ck(cudaMemcpy(got_pairs.data(), d_pairs, got_pairs.size() * sizeof(int), cudaMemcpyDeviceToHost), "d2h pairs");
+            ck(cudaMemcpy(got_active.data(), d_active, N_EXP * sizeof(int), cudaMemcpyDeviceToHost), "d2h active");
+            ck(cudaMemcpy(&got_nact, d_nact, sizeof(int), cudaMemcpyDeviceToHost), "d2h nact");
+
+            std::vector<std::vector<int>> ref_by_e(N_EXP);
+            for (int p = 0; p < n_pairs; ++p) ref_by_e[h_top[p]].push_back(p);
+            std::vector<int> ref_active;
+            for (int e = 0; e < N_EXP; ++e) {
+                if (!ref_by_e[e].empty()) ref_active.push_back(e);
+                if (got_cnt[e] != (int) ref_by_e[e].size()) all_ok = false;
+                if (got_cnt[e] > 0) {
+                    std::vector<int> gp(got_pairs.begin() + e * MOE_GRP_STRIDE,
+                                        got_pairs.begin() + e * MOE_GRP_STRIDE + got_cnt[e]);
+                    std::sort(gp.begin(), gp.end());
+                    if (gp != ref_by_e[e]) all_ok = false;
+                }
+            }
+            if (got_nact != (int) ref_active.size()) all_ok = false;
+            else {
+                for (int i = 0; i < got_nact; ++i) {
+                    if (got_active[i] != ref_active[i]) all_ok = false;
+                }
+            }
+            ++checked_cases;
+        }
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "tested T={2,4,8,16} (%d cases, 4-warp prefix sum)", checked_cases);
+        report("k_moe_group_pairs active_exp compaction", all_ok, buf);
+
+        cudaFree(d_top); cudaFree(d_cnt); cudaFree(d_pairs); cudaFree(d_active); cudaFree(d_nact);
+    }
+
+    // (b) rms_norm_quant exact int32 xsum (SMEM dim=2304, large dim=4640, and combined Q8_1+xsum)
+    {
+        auto check_xsum = [&](int T, int dim, bool with_w, bool with_y, bool with_q81, const char* label) {
+            const int nb = dim / 32;
+            std::vector<float> hx((size_t) T * dim), hw(dim);
+            for (float& v : hx) v = rng.uniform(-2.0f, 2.0f);
+            for (float& v : hw) v = rng.uniform(0.25f, 1.5f);
+
+            float *dx = nullptr, *dw = nullptr, *dy = nullptr, *dxd = nullptr;
+            int8_t* dxq = nullptr;
+            int* dxsum = nullptr;
+            BlockQ8_1* dq81 = nullptr;
+            ck(cudaMalloc(&dx, hx.size() * sizeof(float)), "m x");
+            ck(cudaMemcpy(dx, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice), "c x");
+            if (with_w) {
+                ck(cudaMalloc(&dw, hw.size() * sizeof(float)), "m w");
+                ck(cudaMemcpy(dw, hw.data(), hw.size() * sizeof(float), cudaMemcpyHostToDevice), "c w");
+            }
+            if (with_y) ck(cudaMalloc(&dy, hx.size() * sizeof(float)), "m y");
+            ck(cudaMalloc(&dxq, hx.size()), "m xq");
+            ck(cudaMalloc(&dxd, (size_t) T * nb * sizeof(float)), "m xd");
+            ck(cudaMalloc(&dxsum, (size_t) T * nb * sizeof(int)), "m xsum");
+            if (with_q81) ck(cudaMalloc(&dq81, (size_t) T * nb * sizeof(BlockQ8_1)), "m q81");
+
+            rms_norm_quant(dx, dw, dy, dxq, dxd, dq81, T, dim, 1e-6f, st, dxsum);
+            ck(cudaStreamSynchronize(st), "sync xsum");
+
+            std::vector<int8_t> got_xq(hx.size());
+            std::vector<int> got_xsum((size_t) T * nb);
+            ck(cudaMemcpy(got_xq.data(), dxq, got_xq.size(), cudaMemcpyDeviceToHost), "d2h xq");
+            ck(cudaMemcpy(got_xsum.data(), dxsum, got_xsum.size() * sizeof(int), cudaMemcpyDeviceToHost), "d2h xsum");
+
+            int mismatches = 0;
+            for (int t = 0; t < T; ++t) {
+                for (int b = 0; b < nb; ++b) {
+                    int s = 0;
+                    for (int j = 0; j < 32; ++j) s += (int) got_xq[(size_t) t * dim + b * 32 + j];
+                    if (s != got_xsum[(size_t) t * nb + b]) ++mismatches;
+                }
+            }
+            char buf[96];
+            std::snprintf(buf, sizeof buf, "T=%d dim=%d blocks=%d mismatches=%d", T, dim, T * nb, mismatches);
+            report(label, mismatches == 0, buf);
+
+            cudaFree(dx);
+            if (dw) cudaFree(dw);
+            if (dy) cudaFree(dy);
+            cudaFree(dxq); cudaFree(dxd); cudaFree(dxsum);
+            if (dq81) cudaFree(dq81);
+        };
+        check_xsum(8, N_EMB, true,  true,  false, "rms_norm_quant exact xsum (SMEM dim=2304)");
+        check_xsum(2, 4640,  false, false, false, "rms_norm_quant exact xsum (large dim=4640)");
+        check_xsum(4, N_EMB, true,  false, true,  "rms_norm_quant exact xsum + BlockQ8_1");
+    }
+
+    // (c) Grouped + compacted k_moe_gu_q6k_grp & k_moe_gu_q4k_grp (Split-Q8 + exact xsum, max_err < 1e-5 vs CPU ref)
+    {
+        constexpr int T = 8;
+        constexpr int N_TEST_EXP = 16;
+        constexpr int FFS = 288;
+        constexpr int N_OUT = 2 * FFS;  // 576 (multiple of 64)
+        constexpr int NB_EMB = N_EMB / 32;
+
+        std::vector<float> hx((size_t) T * N_EMB), hw(N_EMB);
+        for (float& v : hx) v = rng.uniform(-1.0f, 1.0f);
+        for (float& v : hw) v = rng.uniform(0.08f, 0.16f);
+
+        float *dx = nullptr, *dw = nullptr, *dy = nullptr, *dxd = nullptr;
+        int8_t* dxq = nullptr;
+        int* dxsum = nullptr;
+        ck(cudaMalloc(&dx, hx.size() * sizeof(float)), "m x");
+        ck(cudaMalloc(&dw, hw.size() * sizeof(float)), "m w");
+        ck(cudaMalloc(&dy, hx.size() * sizeof(float)), "m y");
+        ck(cudaMalloc(&dxq, hx.size()), "m xq");
+        ck(cudaMalloc(&dxd, (size_t) T * NB_EMB * sizeof(float)), "m xd");
+        ck(cudaMalloc(&dxsum, (size_t) T * NB_EMB * sizeof(int)), "m xsum");
+        ck(cudaMemcpy(dx, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice), "c x");
+        ck(cudaMemcpy(dw, hw.data(), hw.size() * sizeof(float), cudaMemcpyHostToDevice), "c w");
+
+        rms_norm_quant(dx, dw, dy, dxq, dxd, nullptr, T, N_EMB, 1e-6f, st, dxsum);
+        ck(cudaStreamSynchronize(st), "sync rmsq");
+
+        std::vector<int8_t> h_xq(hx.size());
+        std::vector<float> h_xd((size_t) T * NB_EMB);
+        ck(cudaMemcpy(h_xq.data(), dxq, h_xq.size(), cudaMemcpyDeviceToHost), "d2h xq");
+        ck(cudaMemcpy(h_xd.data(), dxd, h_xd.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h xd");
+        std::vector<double> x_deq;
+        cpu_dequant_act_split_q8(h_xq, h_xd, T, N_EMB, x_deq);
+
+        // Build routing pattern across 16 experts with counts covering 0, 1, 2, 3, 4, 5, 6 (multi-tile j0=0,4!)
+        std::vector<int> h_top((size_t) T * TOP_K);
+        for (int t = 0; t < T; ++t) {
+            h_top[t * TOP_K + 0] = 0;                 // cnt = 8 (2 full tiles of 4)
+            h_top[t * TOP_K + 1] = (t < 6) ? 1 : 9;   // exp 1: cnt=6 (4+2), exp 9: cnt=2
+            h_top[t * TOP_K + 2] = (t < 5) ? 2 : 10;  // exp 2: cnt=5 (4+1), exp 10: cnt=3
+            h_top[t * TOP_K + 3] = (t < 4) ? 3 : 11;  // exp 3: cnt=4, exp 11: cnt=4
+            h_top[t * TOP_K + 4] = (t < 3) ? 4 : 12;  // exp 4: cnt=3, exp 12: cnt=5
+            h_top[t * TOP_K + 5] = (t < 2) ? 5 : 13;  // exp 5: cnt=2, exp 13: cnt=6
+            h_top[t * TOP_K + 6] = (t < 1) ? 6 : 14;  // exp 6: cnt=1, exp 14: cnt=7 (4+3)
+            h_top[t * TOP_K + 7] = 15;                // exp 15: cnt=8 (exp 7, 8 have cnt=0)
+        }
+
+        int *d_top = nullptr, *d_cnt = nullptr, *d_pairs = nullptr, *d_active = nullptr, *d_nact = nullptr;
+        ck(cudaMalloc(&d_top, h_top.size() * sizeof(int)), "m top");
+        ck(cudaMalloc(&d_cnt, N_EXP * sizeof(int)), "m cnt");
+        ck(cudaMalloc(&d_pairs, N_EXP * MOE_GRP_STRIDE * sizeof(int)), "m pairs");
+        ck(cudaMalloc(&d_active, N_EXP * sizeof(int)), "m active");
+        ck(cudaMalloc(&d_nact, sizeof(int)), "m nact");
+        ck(cudaMemcpy(d_top, h_top.data(), h_top.size() * sizeof(int), cudaMemcpyHostToDevice), "c top");
+        moe_group_pairs(d_top, T, d_cnt, d_pairs, st, d_active, d_nact);
+
+        auto test_gu_s3 = [&](uint32_t wtype, bool use_compact, bool use_xsum, int run_T, const char* label) {
+            size_t row_bytes = 0, exp_bytes = 0;
+            if (wtype == T_Q8_0) {
+                row_bytes = (size_t) NB_EMB * 34;
+                exp_bytes = (size_t) N_OUT * (N_EMB + NB_EMB * 2);
+            } else if (wtype == T_Q6_K) {
+                row_bytes = (size_t) (N_EMB / 256) * 210;
+                exp_bytes = (size_t) N_OUT * row_bytes;
+            } else {
+                row_bytes = (size_t) (N_EMB / 256) * 144;
+                exp_bytes = (size_t) N_OUT * row_bytes;
+            }
+            std::vector<uint8_t> h_exps((size_t) N_TEST_EXP * exp_bytes);
+            std::vector<double> deq((size_t) N_TEST_EXP * N_OUT * N_EMB);
+            for (int e = 0; e < N_TEST_EXP; ++e) {
+                uint8_t* dst = h_exps.data() + (size_t) e * exp_bytes;
+                double* deq_e = deq.data() + (size_t) e * N_OUT * N_EMB;
+                if (wtype == T_Q8_0) {
+                    int8_t* wq = reinterpret_cast<int8_t*>(dst);
+                    uint16_t* wd = reinterpret_cast<uint16_t*>(dst + (size_t) N_OUT * N_EMB);
+                    std::vector<float> tmp(N_EMB);
+                    for (int r = 0; r < N_OUT; ++r) {
+                        for (int c = 0; c < N_EMB; ++c) tmp[c] = rng.uniform(-0.15f, 0.15f);
+                        cpu_quant_q8s_row(tmp.data(), N_EMB, wq + (size_t) r * N_EMB,
+                                          wd + (size_t) r * NB_EMB, deq_e + (size_t) r * N_EMB);
+                    }
+                } else if (wtype == T_Q6_K) {
+                    for (int r = 0; r < N_OUT; ++r)
+                        cpu_make_q6_k_row(rng, N_EMB, dst + (size_t) r * row_bytes, deq_e + (size_t) r * N_EMB);
+                } else {
+                    for (int r = 0; r < N_OUT; ++r)
+                        cpu_make_q4_k_row(rng, N_EMB, dst + (size_t) r * row_bytes, deq_e + (size_t) r * N_EMB);
+                }
+            }
+            DW W;
+            W.type = wtype; W.n_in = N_EMB; W.n_out = N_OUT;
+            W.row_bytes = row_bytes; W.exp_stride = exp_bytes;
+            W.split_packed = (wtype == T_Q8_0);
+            float* d_gu = nullptr;
+            ck(cudaMalloc(&W.p, h_exps.size()), "m W");
+            ck(cudaMemcpy(W.p, h_exps.data(), h_exps.size(), cudaMemcpyHostToDevice), "c W");
+            ck(cudaMalloc(&d_gu, (size_t) run_T * TOP_K * N_OUT * sizeof(float)), "m gu");
+            ck(cudaMemsetAsync(d_gu, 0, (size_t) run_T * TOP_K * N_OUT * sizeof(float), st), "z gu");
+
+            moe_gate_up(W, d_top, dxq, dxd, nullptr, d_gu, run_T, st,
+                        run_T > 1 ? d_cnt : nullptr, run_T > 1 ? d_pairs : nullptr,
+                        (run_T > 1 && use_compact) ? d_active : nullptr,
+                        (run_T > 1 && use_compact) ? d_nact : nullptr,
+                        use_xsum ? dxsum : nullptr);
+            ck(cudaStreamSynchronize(st), "sync gu s3");
+
+            std::vector<float> got_gu((size_t) run_T * TOP_K * N_OUT);
+            ck(cudaMemcpy(got_gu.data(), d_gu, got_gu.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h gu");
+
+            std::vector<double> ref_gu(got_gu.size(), 0.0);
+            for (int p = 0; p < run_T * TOP_K; ++p) {
+                const int t = p / TOP_K, e = h_top[p];
+                const double* deq_e = deq.data() + (size_t) e * N_OUT * N_EMB;
+                for (int r = 0; r < N_OUT; ++r) {
+                    double acc = 0.0;
+                    for (int c = 0; c < N_EMB; ++c) acc += deq_e[(size_t) r * N_EMB + c] * x_deq[(size_t) t * N_EMB + c];
+                    ref_gu[(size_t) p * N_OUT + r] = acc;
+                }
+            }
+            check_vec(label, got_gu, ref_gu, 1e-5, 0.999999);
+            cudaFree(W.p); cudaFree(d_gu);
+        };
+
+        test_gu_s3(T_Q8_0, true,  false, T, "k_moe_gu_q8s_grp compacted (T=8)");
+        test_gu_s3(T_Q6_K, true,  false, T, "k_moe_gu_q6k_grp Split-Q8 hoisted (T=8)");
+        test_gu_s3(T_Q6_K, false, false, 1, "k_moe_gu_q6k Split-Q8 int4 (T=1)");
+        test_gu_s3(T_Q4_K, true,  true,  T, "k_moe_gu_q4k_grp Split-Q8+xsum (T=8)");
+        test_gu_s3(T_Q4_K, true,  false, T, "k_moe_gu_q4k_grp Split-Q8 no-xsum (T=8)");
+        test_gu_s3(T_Q4_K, false, true,  1, "k_moe_gu_q4k Split-Q8+xsum (T=1)");
+
+        cudaFree(dx); cudaFree(dw); cudaFree(dy); cudaFree(dxq); cudaFree(dxd); cudaFree(dxsum);
+        cudaFree(d_top); cudaFree(d_cnt); cudaFree(d_pairs); cudaFree(d_active); cudaFree(d_nact);
+    }
+
+    // (d) All LPR variants of k_moe_down_q4s_grp (Q4_0 / Q4_1: LPR=2,4,8,auto) & k_moe_down_q8s_grp (LPR=4,8,16,auto)
+    {
+        constexpr int T = 6;
+        constexpr int N_PAIRS = T * TOP_K;
+        constexpr int N_TEST_EXP = 16;
+
+        std::vector<int> h_top(N_PAIRS);
+        std::vector<float> h_w(N_PAIRS);
+        for (int t = 0; t < T; ++t) {
+            h_top[t * TOP_K + 0] = 0;                // cnt = 6 (4+2)
+            h_top[t * TOP_K + 1] = (t < 5) ? 1 : 9;  // cnt = 5 / 1
+            h_top[t * TOP_K + 2] = (t < 4) ? 2 : 10; // cnt = 4 / 2
+            h_top[t * TOP_K + 3] = (t < 3) ? 3 : 11; // cnt = 3 / 3
+            h_top[t * TOP_K + 4] = (t < 2) ? 4 : 12; // cnt = 2 / 4
+            h_top[t * TOP_K + 5] = (t < 1) ? 5 : 13; // cnt = 1 / 5
+            h_top[t * TOP_K + 6] = 14;               // cnt = 6
+            h_top[t * TOP_K + 7] = 15;               // cnt = 6
+            for (int k = 0; k < TOP_K; ++k) h_w[t * TOP_K + k] = rng.uniform(0.2f, 1.5f);
+        }
+
+        int *d_top = nullptr, *d_cnt = nullptr, *d_pairs = nullptr, *d_active = nullptr, *d_nact = nullptr;
+        float* d_topw = nullptr;
+        ck(cudaMalloc(&d_top, N_PAIRS * sizeof(int)), "m top");
+        ck(cudaMalloc(&d_topw, N_PAIRS * sizeof(float)), "m topw");
+        ck(cudaMalloc(&d_cnt, N_EXP * sizeof(int)), "m cnt");
+        ck(cudaMalloc(&d_pairs, N_EXP * MOE_GRP_STRIDE * sizeof(int)), "m pairs");
+        ck(cudaMalloc(&d_active, N_EXP * sizeof(int)), "m active");
+        ck(cudaMalloc(&d_nact, sizeof(int)), "m nact");
+        ck(cudaMemcpy(d_top, h_top.data(), N_PAIRS * sizeof(int), cudaMemcpyHostToDevice), "c top");
+        ck(cudaMemcpy(d_topw, h_w.data(), N_PAIRS * sizeof(float), cudaMemcpyHostToDevice), "c topw");
+        moe_group_pairs(d_top, T, d_cnt, d_pairs, st, d_active, d_nact);
+
+        auto test_down_lpr_sweep = [&](uint32_t wtype, int ffs, const int* lprs, int nlpr, const char* tag) {
+            const int nb = ffs / 32;
+            std::vector<float> h_gu((size_t) N_PAIRS * 2 * ffs);
+            for (float& v : h_gu) v = rng.uniform(-2.0f, 2.0f);
+
+            float *d_gu = nullptr, *d_hd = nullptr, *d_mout = nullptr, *d_bo = nullptr;
+            int8_t* d_hq = nullptr;
+            int* d_hsum = nullptr;
+            ck(cudaMalloc(&d_gu, h_gu.size() * sizeof(float)), "m gu");
+            ck(cudaMalloc(&d_hq, (size_t) N_PAIRS * ffs), "m hq");
+            ck(cudaMalloc(&d_hd, (size_t) N_PAIRS * nb * sizeof(float)), "m hd");
+            ck(cudaMalloc(&d_hsum, (size_t) N_PAIRS * nb * sizeof(int)), "m hsum");
+            ck(cudaMalloc(&d_mout, (size_t) N_PAIRS * N_EMB * sizeof(float)), "m mout");
+            ck(cudaMalloc(&d_bo, (size_t) T * N_EMB * sizeof(float)), "m bo");
+            ck(cudaMemcpy(d_gu, h_gu.data(), h_gu.size() * sizeof(float), cudaMemcpyHostToDevice), "c gu");
+
+            moe_situ_quant(d_gu, ffs, T, 4.0f, 25.0f, d_hq, d_hd, d_hsum, st);
+            ck(cudaStreamSynchronize(st), "sync situ");
+
+            std::vector<int8_t> got_hq((size_t) N_PAIRS * ffs);
+            std::vector<float> got_hd((size_t) N_PAIRS * nb);
+            ck(cudaMemcpy(got_hq.data(), d_hq, got_hq.size(), cudaMemcpyDeviceToHost), "d2h hq");
+            ck(cudaMemcpy(got_hd.data(), d_hd, got_hd.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h hd");
+            std::vector<double> h_deq;
+            cpu_dequant_act_split_q8(got_hq, got_hd, N_PAIRS, ffs, h_deq);
+
+            size_t exp_bytes = 0;
+            if (wtype == T_Q8_0)      exp_bytes = (size_t) N_EMB * (ffs + nb * 2);
+            else if (wtype == T_Q4_0) exp_bytes = (size_t) N_EMB * ((ffs / 2) + nb * 2);
+            else                      exp_bytes = (size_t) N_EMB * ((ffs / 2) + nb * 4);
+
+            std::vector<uint8_t> h_dn((size_t) N_TEST_EXP * exp_bytes);
+            std::vector<double> dn_deq((size_t) N_TEST_EXP * N_EMB * ffs);
+            std::vector<float> tmp_row(ffs);
+            for (int e = 0; e < N_TEST_EXP; ++e) {
+                uint8_t* dst = h_dn.data() + (size_t) e * exp_bytes;
+                double* deq_e = dn_deq.data() + (size_t) e * N_EMB * ffs;
+                for (int r = 0; r < N_EMB; ++r) {
+                    for (int c = 0; c < ffs; ++c) tmp_row[c] = rng.uniform(-0.25f, 0.25f);
+                    if (wtype == T_Q8_0) {
+                        int8_t* wq = reinterpret_cast<int8_t*>(dst) + (size_t) r * ffs;
+                        uint16_t* wd = reinterpret_cast<uint16_t*>(dst + (size_t) N_EMB * ffs) + (size_t) r * nb;
+                        cpu_quant_q8s_row(tmp_row.data(), ffs, wq, wd, deq_e + (size_t) r * ffs);
+                    } else if (wtype == T_Q4_0) {
+                        uint8_t* qs = dst + (size_t) r * (ffs / 2);
+                        uint16_t* wd = reinterpret_cast<uint16_t*>(dst + (size_t) N_EMB * (ffs / 2)) + (size_t) r * nb;
+                        cpu_quant_q4_0_row(tmp_row.data(), ffs, qs, wd, deq_e + (size_t) r * ffs);
+                    } else {
+                        uint8_t* qs = dst + (size_t) r * (ffs / 2);
+                        uint16_t* wd = reinterpret_cast<uint16_t*>(dst + (size_t) N_EMB * (ffs / 2)) + (size_t) r * nb;
+                        uint16_t* wm = reinterpret_cast<uint16_t*>(dst + (size_t) N_EMB * (ffs / 2)) + (size_t) N_EMB * nb + (size_t) r * nb;
+                        cpu_quant_q4_1_row(tmp_row.data(), ffs, qs, wd, wm, deq_e + (size_t) r * ffs);
+                    }
+                }
+            }
+
+            std::vector<double> ref_bo((size_t) T * N_EMB, 0.0);
+            for (int t = 0; t < T; ++t) {
+                for (int k = 0; k < TOP_K; ++k) {
+                    const int p = t * TOP_K + k;
+                    const int e = h_top[p];
+                    const double wt = (double) h_w[p];
+                    const double* deq_e = dn_deq.data() + (size_t) e * N_EMB * ffs;
+                    for (int r = 0; r < N_EMB; ++r) {
+                        double acc = 0.0;
+                        for (int c = 0; c < ffs; ++c) acc += deq_e[(size_t) r * ffs + c] * h_deq[(size_t) p * ffs + c];
+                        ref_bo[(size_t) t * N_EMB + r] += wt * acc;
+                    }
+                }
+            }
+
+            DW Wdn;
+            Wdn.type = wtype; Wdn.n_in = ffs; Wdn.n_out = N_EMB;
+            Wdn.exp_stride = exp_bytes; Wdn.split_packed = true;
+            ck(cudaMalloc(&Wdn.p, h_dn.size()), "m dn");
+            ck(cudaMemcpy(Wdn.p, h_dn.data(), h_dn.size(), cudaMemcpyHostToDevice), "c dn");
+
+            for (int li = 0; li < nlpr; ++li) {
+                const int lpr = lprs[li];
+                ck(cudaMemsetAsync(d_mout, 0, (size_t) N_PAIRS * N_EMB * sizeof(float), st), "z mout");
+                ck(cudaMemsetAsync(d_bo, 0, (size_t) T * N_EMB * sizeof(float), st), "z bo");
+                moe_down_accum(Wdn, d_top, d_topw, d_hq, d_hd, d_hsum, d_mout, d_bo, T, st,
+                               d_cnt, d_pairs, d_active, d_nact, lpr);
+                ck(cudaStreamSynchronize(st), "sync dn lpr");
+
+                std::vector<float> got_bo((size_t) T * N_EMB);
+                ck(cudaMemcpy(got_bo.data(), d_bo, got_bo.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h bo");
+                char lbl[96];
+                std::snprintf(lbl, sizeof lbl, "%s ffs=%d LPR=%d", tag, ffs, lpr);
+                check_vec(lbl, got_bo, ref_bo, 1e-4, 0.999999);
+            }
+
+            cudaFree(Wdn.p); cudaFree(d_gu); cudaFree(d_hq);
+            cudaFree(d_hd); cudaFree(d_hsum); cudaFree(d_mout); cudaFree(d_bo);
+        };
+
+        const int q4_lprs[] = {0, 2, 4, 8};
+        const int q8_lprs[] = {0, 4, 8, 16};
+        test_down_lpr_sweep(T_Q4_0, 576, q4_lprs, 4, "k_moe_down_q4s_grp<Q4_0>");
+        test_down_lpr_sweep(T_Q4_1, 576, q4_lprs, 4, "k_moe_down_q4s_grp<Q4_1>");
+        test_down_lpr_sweep(T_Q4_1, 288, q4_lprs, 4, "k_moe_down_q4s_grp<Q4_1>");
+        test_down_lpr_sweep(T_Q8_0, 576, q8_lprs, 4, "k_moe_down_q8s_grp");
+        test_down_lpr_sweep(T_Q8_0, 288, q8_lprs, 4, "k_moe_down_q8s_grp");
+
+        cudaFree(d_top); cudaFree(d_topw); cudaFree(d_cnt);
+        cudaFree(d_pairs); cudaFree(d_active); cudaFree(d_nact);
+    }
+
+    // (e) Vectorized float4 k_moe_weighted_sum bit-exactness vs scalar fmaf k=0..7 order
+    {
+        constexpr int T = 8;
+        std::vector<float> h_mout((size_t) T * TOP_K * N_EMB);
+        std::vector<float> h_w((size_t) T * TOP_K);
+        for (float& v : h_mout) {
+            float x = rng.uniform(-3.0f, 3.0f);
+            if (std::fabs(x) < 1e-3f) x = 0.25f;  // keep normal floats (avoid FTZ subnormal diff)
+            v = x;
+        }
+        for (float& v : h_w) {
+            float x = rng.uniform(-2.0f, 2.0f);
+            if (std::fabs(x) < 1e-3f) x = 0.5f;
+            v = x;
+        }
+
+        float *d_mout = nullptr, *d_w = nullptr, *d_bo = nullptr;
+        ck(cudaMalloc(&d_mout, h_mout.size() * sizeof(float)), "m mout");
+        ck(cudaMalloc(&d_w, h_w.size() * sizeof(float)), "m w");
+        ck(cudaMalloc(&d_bo, (size_t) T * N_EMB * sizeof(float)), "m bo");
+        ck(cudaMemcpy(d_mout, h_mout.data(), h_mout.size() * sizeof(float), cudaMemcpyHostToDevice), "c mout");
+        ck(cudaMemcpy(d_w, h_w.data(), h_w.size() * sizeof(float), cudaMemcpyHostToDevice), "c w");
+
+        moe_weighted_sum(d_mout, d_w, d_bo, T, st);
+        ck(cudaStreamSynchronize(st), "sync wsum");
+
+        std::vector<float> got_bo((size_t) T * N_EMB);
+        ck(cudaMemcpy(got_bo.data(), d_bo, got_bo.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h bo");
+
+        int bit_diffs = 0;
+        double max_abs = 0.0;
+        for (int t = 0; t < T; ++t) {
+            for (int i = 0; i < N_EMB; ++i) {
+                float ref = 0.0f;
+                for (int k = 0; k < TOP_K; ++k) {
+                    ref = std::fmaf(h_w[(size_t) t * TOP_K + k],
+                                    h_mout[(size_t) (t * TOP_K + k) * N_EMB + i], ref);
+                }
+                const float got = got_bo[(size_t) t * N_EMB + i];
+                uint32_t rb = 0, gb = 0;
+                std::memcpy(&rb, &ref, 4);
+                std::memcpy(&gb, &got, 4);
+                if (rb != gb) ++bit_diffs;
+                max_abs = std::max(max_abs, std::fabs((double) got - (double) ref));
+            }
+        }
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "elems=%d bit_diffs=%d max_err=%.3e", T * N_EMB, bit_diffs, max_abs);
+        report("k_moe_weighted_sum float4 bit-exact fmaf", bit_diffs == 0, buf);
+
+        cudaFree(d_mout); cudaFree(d_w); cudaFree(d_bo);
+    }
+
+    ck(cudaStreamDestroy(st), "destroy s3 stream");
+}
+
 }  // namespace
 
 int main() {
@@ -1986,6 +2446,7 @@ int main() {
     test_moe();
     test_topk_and_sampler();
     test_dspark_kernels();
+    test_stage3_moe();
     std::printf("=== SUMMARY: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }
