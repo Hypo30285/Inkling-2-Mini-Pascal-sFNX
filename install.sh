@@ -127,8 +127,8 @@ fi
 
 # 2. Detect CUDA Toolkit (< 13.0 required)
 CUDA_BIN=""
-for cand in /mnt/samsung_storage/toolchains/cuda128/bin/nvcc /usr/local/cuda-12.9/bin/nvcc /usr/local/cuda-12.8/bin/nvcc /usr/local/cuda/bin/nvcc; do
-    if [ -x "$cand" ]; then
+for cand in "${CUDA:-}/bin/nvcc" "${CUDA_HOME:-}/bin/nvcc" "${CUDA_PATH:-}/bin/nvcc" /usr/local/cuda-12.9/bin/nvcc /usr/local/cuda-12.8/bin/nvcc /usr/local/cuda/bin/nvcc; do
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
         CUDA_BIN="$cand"
         break
     fi

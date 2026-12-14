@@ -29,8 +29,8 @@ Examples:
   # Offline comparison of pre-dumped reference & candidate directories
   python3 tools/ink_parity_cmp.py --compare-dirs data/parity_ref/ref_q8 data/parity_ref/cand_q8 --quick
 
-  # Live isolated GPU comparison (only when Coordinator schedules isolated GPU slot)
-  python3 tools/ink_parity_cmp.py --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_1.gguf --quick --allow-live-gpu
+  # Live isolated GPU comparison
+  python3 tools/ink_parity_cmp.py --model models/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_1.gguf --quick --allow-live-gpu
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ except ImportError:
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROMPTS_PATH = REPO_ROOT / "data" / "parity_ref" / "prompts_50.json"
 DEFAULT_INK_BIN = REPO_ROOT / "bin" / "ink_run"
-DEFAULT_LLAMA_BIN_DIR = Path("/mnt/storage_8tb_linux/python_projects/llama.cpp-upstream/build/bin")
+DEFAULT_LLAMA_BIN_DIR = Path(os.environ.get("LLAMA_BIN_DIR", str(REPO_ROOT / "llama.cpp" / "build" / "bin")))
 DEFAULT_LLAMA_COMPLETION = DEFAULT_LLAMA_BIN_DIR / "llama-completion"
 DEFAULT_VOCAB_UNPAD = 200058
 Q4R_GUARD_PORT = 8099

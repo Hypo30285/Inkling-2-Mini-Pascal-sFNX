@@ -139,10 +139,10 @@ def default_bus_path() -> str:
 @dataclass
 class AdvancedSettings:
     # 1. Model & Speculation
-    model: str = "/mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf"
+    model: str = "models/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf"
     model_size_gib: float = 19.62
     dspark_enabled: bool = True
-    dspark: str = "/mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf"
+    dspark: str = "models/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf"
     dspark_block: int = 8
     dspark_p_min: float = 0.0
     dspark_p_cum: float = 0.45
@@ -396,13 +396,18 @@ def run_live_driver_audit(gpus: Optional[List[Dict[str, Any]]] = None) -> Dict[s
                 pass
     drv = gpus[0]["driver_version"] if gpus else ""
     cuda_ver = ""
-    for cand in (
-        "/mnt/samsung_storage/toolchains/cuda128/bin/nvcc",
+    nvcc_cands = []
+    for env_k in ("CUDA", "CUDA_HOME", "CUDA_PATH"):
+        ev = os.environ.get(env_k, "").strip()
+        if ev:
+            nvcc_cands.append(os.path.join(ev, "bin", "nvcc.exe" if os.name == "nt" else "nvcc"))
+    nvcc_cands.extend([
         "/usr/local/cuda-12.9/bin/nvcc",
         "/usr/local/cuda-12.8/bin/nvcc",
         "/usr/local/cuda/bin/nvcc",
         "nvcc.exe" if os.name == "nt" else "nvcc",
-    ):
+    ])
+    for cand in nvcc_cands:
         try:
             out = subprocess.check_output([cand, "--version"], stderr=subprocess.DEVNULL, timeout=2.0).decode()
             m = re.search(r"release\s+(\d+\.\d+)", out)

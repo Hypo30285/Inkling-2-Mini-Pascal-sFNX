@@ -1,0 +1,21 @@
+sfnx-inkling2-pascal (Inkling-2-Mini-Pascal-sFNX) is MIT-licensed (see LICENSE).
+It builds upon, interoperates with, or attributes the following upstream works:
+
+- Inkling-2-Mini Model, Architecture (`inkling2_loop`), DSpark Drafter, and Tokenizer:
+  Copyright Thinking Machines (https://huggingface.co/thinkingmachines/Inkling-2-Mini),
+  licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+  Pascal sm_61 audited GGUF quantizations are published separately at
+  https://huggingface.co/Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF under Apache 2.0.
+
+- sFNX Pure-Pascal sm_61 Multi-GPU Ring & 6+2 Lossless LM-Head Architecture:
+  Inspired by the sFNX / Qwen4-35B-A3B-Pascal-GP102-sFNX-Race lineage (MIT License,
+  https://github.com/Hypo30285/Qwen4-35B-A3B-Pascal-GP102-sFNX-Race).
+
+- Multi-GPU GeForce GTX / Titan Peer-to-Peer Driver Support:
+  Linux: https://github.com/nvdriver/nvdriver
+  Windows: https://github.com/nvdriver/nvdriver-windows
+  Multi-GPU GeForce Pascal GPUs (GTX 1070, GTX 1080, GTX 1080 Ti, Titan Xp) require
+  nvdriver to unlock direct BAR1 P2P.
+
+- GGUF Binary File Format & Reference Parity Baseline:
+  ggml-org/llama.cpp (MIT License, https://github.com/ggml-org/llama.cpp).

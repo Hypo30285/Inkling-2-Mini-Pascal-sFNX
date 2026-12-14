@@ -529,14 +529,8 @@ uint64_t fnv1a_update(uint64_t h, const void* data, size_t bytes) {
 }
 
 std::string resolve_vhead_cache_path(const Tensor& out_t, int target_k) {
-    std::string dir = env_str("INK_VHEAD_CACHE_DIR", "/mnt/storage_8tb_linux/downloads/vhead_cache");
+    std::string dir = env_str("INK_VHEAD_CACHE_DIR", "");
     if (dir.empty() || dir == "none") return "";
-    // Storage hygiene guardrail: never write cluster cache files onto /mnt/nvme_storage
-    if (dir.rfind("/mnt/nvme_storage", 0) == 0) {
-        std::fprintf(stderr, "ink: WARNING: ignoring INK_VHEAD_CACHE_DIR='%s' (NVMe cache forbidden); using in-memory build\n",
-                     dir.c_str());
-        return "";
-    }
     uint64_t h = 14695981039346656037ULL;
     const uint64_t meta[7] = {
         static_cast<uint64_t>(NCARD),

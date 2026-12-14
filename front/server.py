@@ -179,14 +179,19 @@ def detect_pascal_driver_audit(gpus: Optional[List[Dict[str, Any]]] = None) -> D
 
     # Detect nvcc version if available
     cuda_version = ""
-    for cand in (
-        "/mnt/samsung_storage/toolchains/cuda128/bin/nvcc",
+    cands = []
+    for env_k in ("CUDA", "CUDA_HOME", "CUDA_PATH"):
+        ev = os.environ.get(env_k, "").strip()
+        if ev:
+            cands.append(os.path.join(ev, "bin", "nvcc.exe" if os.name == "nt" else "nvcc"))
+    cands.extend([
         "/usr/local/cuda-12.9/bin/nvcc",
         "/usr/local/cuda-12.8/bin/nvcc",
         "/usr/local/cuda/bin/nvcc",
-        "nvcc",
-    ):
-        if cand != "nvcc" and not os.path.isfile(cand):
+        "nvcc.exe" if os.name == "nt" else "nvcc",
+    ])
+    for cand in cands:
+        if os.path.sep in cand and not os.path.isfile(cand):
             continue
         try:
             out = subprocess.check_output([cand, "--version"], stderr=subprocess.DEVNULL, timeout=2.0).decode()
@@ -1420,7 +1425,7 @@ def run_self_test(gguf_path: Optional[str] = None) -> int:
             failed += 1
             print(f"[FAIL] {label}" + (f" ({detail})" if detail else ""))
 
-    model_path = gguf_path or "/mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf"
+    model_path = gguf_path or "models/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf"
     tok = InklingTokenizer(model_path) if os.path.isfile(model_path) else None
     check("Tokenizer ready for server self-test", tok is not None, model_path)
 

@@ -1,0 +1,109 @@
+# Inkling-2-Mini Pure-Pascal (`sm_61`) `sFNX` + `DSpark` Multi-GPU Engine — Engineering Dossier
+
+**Date:** December 14, 2026 · **Owner:** Tom (`Hypo30285` / `Beer-Gut-Boomer`) · **Workstation:** HP Z420 (`Intel Xeon E5-2697 v2` `12C/24T` Ivy Bridge-EP `AVX1+F16C`, `128 GiB` DDR3-1866 ECC [`EDAC CE = 0`], Dual `NVIDIA Quadro P6000 24 GB` Pascal `GP102 sm_61`, `Samsung SSD 9100 PRO 2TB` + `8 TB WD HDD` SHA-256 Master Mirror)
+**GitHub Repository:** https://github.com/Hypo30285/Inkling-2-Mini-Pascal-sFNX (`pascal-v1.2`)
+**Hugging Face Models (Apache 2.0):** https://huggingface.co/Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF (`Q4_1`, `Q4_0`, `P6000-Optimum`, `Pure Q8_0`, `DSpark Q8_0`)
+
+---
+
+## 1. Executive Summary
+
+This engineering program built a clean-sheet, **Pure-Pascal (`sm_61` ONLY — zero `sm_70+` Volta/Turing/Ampere/Hopper/Blackwell code, zero Tensor Cores, zero `AVX2/FMA3/BMI2` host instructions)** multi-GPU (`1 / 2 / 4 / 8` GPUs) `sFNX` + `DSpark` inference engine, OpenAI-compatible frontend, cross-platform installer, and 3 Studio GUIs (`Native Linux GTK3`, `Cross-Platform Python Tkinter`, and `Browser Studio`) for Thinking Machines' **`Inkling-2-Mini` (`inkling2_loop`)** across NVIDIA Pascal **GP104** (`GTX 1070`, `GTX 1080`, `Quadro P4000`, `P5000`) and **GP102** (`GTX 1080 Ti`, `Titan Xp`, `Quadro P6000`, `Tesla P40`) hardware.
+
+Across three disciplined engineering waves — **Initial Engine & GP104/GP102 Quant Suite (`Row #10`)**, **Accuracy Optimization (`Row #10b`)**, and **Stages 1–5 Speed Optimization (`Row #10c` / `pascal-v1.2`)** — the engine exceeded both goals: **`>100 tok/s` sustained coding throughput** and **`95%–100%` 1-shot / `100%` (`<=1` self-repair) accuracy** on the 20-problem execution-verified `coding_eval_v1` benchmark, with **`EDAC CE = 0`** across the entire test campaign.
+
+### Headline Scoreboard (`pascal-v1.2` vs. `v1.1` Baseline & `llama.cpp-upstream`)
+
+| Model / Hardware Configuration | Size / Fit | **`pass@1` (1-Shot)** | **`repair <= 1`** | Med `pp` (t/s) | **Med `tg` (Peak)** | Speed Gain |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **`GP104-Q4_1` (`2× P6000`, `:8098`)** | `14.98 GiB` (`2× 1080 Ti`) | **`19/20 (95.0%)`** | **`20/20 (100%)`** | **`407.15`** | **`103.70`** (**`145.90`** pk) | **`+34.2%`** vs v1.1 (`77.3`) |
+| **`P6000-Optimum` (`2× P6000`, `:8098`)** | `19.62 GiB` (`2×/1× P6000`) | **`19/20 (95.0%)`** | **`20/20 (100%)`** | `348.10` | **`97.50`** (`117.80` pk) | **`+47.3%`** vs v1.1 (`66.2`) |
+| **`Pure Q8_0` (`2× P6000`, `:8098`)** | `25.91 GiB` (`2× P6000/P5000`) | **`20/20 (100.0%)`** | **`20/20 (100%)`** | `343.35` | **`96.25`** (`120.30` pk) | **`+48.8%`** vs v1.1 (`64.7`) |
+| **`2× 11 GB GTX 1080 Ti` Balloon (`nvdriver BAR1_P2P`)** | `GP104-Q4_1 + KV8 64K + VRAM w1` | `256/256` exact | — | — | **`106.28`** (`109.38` pk) | **`+15.9%`** vs `HOST_UVA` (`91.68`) |
+| **`2× 8 GB GP104` Balloon (`nvdriver BAR1_P2P`)** | `GP104-Q4_0 + KV8 32K + 87% CLOCK` | `0` OOM | — | — | **`94.50`** | Auto host-RAM `markov_w1` |
+| *Reference: `llama.cpp-upstream` (`P6000-Opt`, `32K`)* | *`2× P6000` (`Q8_0` OOMs)* | — | — | — | *`25.57`* | **`3.8×` slower than `sFNX`** |
+
+---
+
+## 2. Mandatory NVIDIA Pascal (`sm_61`) Driver & `nvdriver` P2P Requirement
+
+- **Current NVIDIA drivers (`590+` / `R595+`) and CUDA `13.0+` WILL NOT WORK with Pascal (`sm_61`).** CUDA `12.8` or `12.9` (`< 13.0`) is mandatory.
+- **Multi-GPU GeForce GTX / Titan (`GTX 1070`, `GTX 1080`, `GTX 1080 Ti`, `Titan Xp`) MUST use `nvdriver`** to unlock direct `BAR1_P2P` (`https://github.com/nvdriver/nvdriver` on Linux; `https://github.com/nvdriver/nvdriver-windows` on Windows). Stock NVIDIA drivers disable P2P on GeForce cards, dropping `2× 1080 Ti` throughput from **`106.28 tok/s` to `91.68 tok/s` (`-13.7%`)**.
+- **Factory NVIDIA `580 LTS` drivers** are supported **ONLY** for **Quadro / Tesla** GPUs (`P4000`, `P5000`, `P6000`, `P40`) or **single-GPU** Pascal setups.
+
+---
+
+## 3. Z420 PolyStrata Eval Tracker (`Rows #10, #10b, #10c`)
+
+### 3.1 Ground Rules
+1. Change one variable / stage per verification run.
+2. Lock prompts, seeds, sampling parameters, and method card settings across runs.
+3. Measure medians of `>= 3` runs (and full `N=20` live suites) with prefill (`pp`) and decode (`tg`) separated.
+4. Preserve raw JSON outputs, engine logs, `nvidia-smi`, `sensors`, and EDAC `ce_count` for every row.
+5. Re-run parity and control baselines whenever kernels change.
+
+### 3.2 Method Card
+
+| Setting | Verified Production Value (`pascal-v1.2`) |
+| :--- | :--- |
+| Base Architecture | `thinkingmachines/Inkling-2-Mini` (`inkling2_loop`, `N_EMB=2304`, `24` phys / `48` virt layers via `[6,18)×3`, `128` top-8 experts, `FF=1152`, `SiTU`, `AttnRes`, `SCONV_K=4`, `200,058` unpadded vocab, `30.0` softcap) |
+| Audited Pascal Quants | `GP104-Q4_1` (`14.98 GiB`), `GP104-Q4_0` (`14.52 GiB`), `P6000-Optimum` (`19.62 GiB`), `Pure Q8_0` (`25.91 GiB`) — all `704/704` tensors audited (`0` `BF16`/`F16`/`IQ*`/`Q3_K`/`Q5_K`) |
+| Speculative Drafter | `dspark-Inkling-2-Mini-Z420-Q8_0.gguf` (`386 MiB`, `3`-layer TP=`NCARD`, taps `[5,23,41,48]`, `7`-step RNN Markov head, auto-VRAM `markov_w1`, `p_cum=0.45`, `min_drafts=1`, `dspark_graphs=true`) |
+| LM Head & Sampling | Lossless `6+2` split-plane `VHead6p2` (`vhead_6p2=true`, `dspark_fasthead=0`), GPU Top-128 + sparse in-place penalties (`k_topk_rows`, `30` regs), exact Leviathan/Chen stochastic `DSpark` acceptance |
+| `coding_eval_v1` Recipe | `reasoning_effort=medium`, `T_think=0.6`, `T_ans=0.0` (zero-copy greedy fast-path), `retry_think_T=0.9`, `top_p=0.95`, `top_k=0`, `presence_penalty=0.0`, `DRY=0.0`, `budget=24,576`, `max_tokens=32,768`, `seeds=42/43/44` |
+| Build Flags & Toolchain | CUDA `12.8.93`, `-O3 --use_fast_math -gencode arch=compute_61,code=sm_61`, `-march=ivybridge -mtune=ivybridge -mavx -msse4.2 -mf16c -mno-avx2 -mno-fma` |
+| Thermals & Hardware Integrity | Dual Quadro P6000 `75–76°C`, `~81 W`/card, Xeon E5-2697 v2 `39–44°C`, **`EDAC CE = 0`** (`mc0=0, mc1=0`) |
+
+### 3.3 Results Log Progression
+
+| Row | Milestone | `coding_eval_v1` `pass@1` (`N=20`) | `repair <= 1` | Live Med `pp` (t/s) | Live Med `tg` (Peak) | Hardware / Audit Status |
+| :--- | :--- | :--- | :---: | :---: | :---: | :--- |
+| **#10** | Initial Pure-Pascal Engine + GP104 `Q4_1`/`Q4_0` (`--no-thinking` baseline) | `Q4_1: 11/20` · `Opt: 10/20` · `Q8_0: 10/20` · `Q4_0: 7/20` | — | `262.2–351.1` | `82.0–100.9` (`131.8` pk) | `832/832` Gate 2 Parity, `0` spills |
+| **#10b** | Accuracy Opt: GPU Top-128, Leviathan/Chen `DSpark`, Split-Temp, `pen=0.0`, Budget Closer, `<=2` Self-Repair | `Opt: 20/20 (100%)` · `Q4_1: 18/20 (90%)` · `Q8_0: 17/20 (85%)` *(Control `pen=0.5`: `16/20`)* | **`20/20 (100%)`** all 3 | `Q4_1: 365.9` · `Q8_0: 289.1` · `Opt: 285.8` | `Q4_1: 77.3` (`110.1` pk) · `Opt: 66.2` · `Q8_0: 64.7` | `65/65` 2-GPU & `56/56` 1-GPU unit tests, `EDAC CE=0` |
+| **#10c** | **Speed v2 (`pascal-v1.2`, Stages 1–4B):** Adaptive `p_cum=0.45`, Auto-VRAM `w1`, Graphed `int4` `DSpark`, Compact MoE (`exact xsum`, `LPR=4/8`), `TB=8` Dense + Fused `loop_ctrl`, Lossless `VHead6p2` | **`Q4_1: 19/20 (95%)`** · **`Opt: 19/20 (95%)`** · **`Q8_0: 20/20 (100%)`** | **`20/20 (100%)`** all 3 | **`Q4_1: 407.15`** · **`Opt: 348.10`** · **`Q8_0: 343.35`** | **`Q4_1: 103.70` (`145.90` pk)** · **`Opt: 97.50` (`117.80` pk)** · **`Q8_0: 96.25` (`120.30` pk)** | **`145/145`** 2-GPU & **`136/136`** 1-GPU tests, `dp4a=7,284`, `0` spills, `0` banned ISA, `EDAC CE=0` |
+
+---
+
+## 4. Engineering Deep Dive: Closing the Speed Gap with `Q4R`
+
+Stage 0 `INK_PHASE_TRACE=1` profiling established that `Inkling-2-Mini`'s `48` virtual layers (`[6, 18) × 3`) were **not** an insurmountable architectural wall — the true bottlenecks were software-solvable:
+
+1. **Adaptive `DSpark` Early-Stop & `T=1..8` Verify Graphs (Stage 1):** Replaced fixed `T=8` verification with online Milakov–Gimelshein full-200K `p_step = 1/Z` early stopping (`p_cum=0.45`, `min_drafts=1`), pre-captured `T=1..8` target CUDA graphs, and a zero-copy answer-phase greedy fast-path.
+2. **Auto-VRAM `markov_w1`, CUDA-Graphed `DSpark`, and `int4` `4× __dp4a` Body GEMM (Stages 2 & 4A):** Auto-uploading `markov_w1` (`51.9 MiB`) when `>=256 MiB` VRAM is free, capturing `body_graphs[B]` + `markov_graph_{greedy,topk}`, replacing CPU Top-K with pure-`sm_61` 4-pass radix Top-64 (`30` regs), and vectorizing `k_ds_gemm_q8s` to `16B int4` + `4× __dp4a` cut total `DSpark` latency **`3.0×` (`7.4 -> 2.5 ms/rd`)**.
+3. **Compact MoE + Exact int32 `xsum` + `TB=8` Dense + Fused `float4` `loop_control` (Stages 3 & 3b):** `__ballot_sync` active-expert compaction (`grid.y = min(N_EXP, T*TOP_K)`), exact int32 `xsum` Split-Q8 `Q4_K`/`Q6_K` (`3.3×` lower `Q4_K` quantization error), auto `LPR=4/8` `down`, `TB=8` `k_dense_q8s` (`T >= 5`), and fused `float4` `loop_control` (`-41%`).
+4. **Lossless `6+2` Split-Plane `VHead6p2` (Stage 4B):** Adapted `6+2` split-plane quantization to `cols % 256 == 0` (`N_EMB = 2304`, `0 MiB` extra weight VRAM), cutting target `lm_head` **`2.16×` (`1.79 -> 0.83 ms/step`)** with `256/256` bit-exact parity (`max_err = 0.0`).
+5. **Ruled-Out Hypothesis (Documented Transparently):** Spherical k-means `DSpark FASTHEAD` (`K=128..384`) was empirically falsified because `DSpark`'s RNN `markov_w2` shift moves winning tokens outside `output.weight` clusters (`dspark_acc` fell `61.0% -> 17.7%–28.0%`). Defaulted `dspark_fasthead=0` and `vhead_6p2=true`.
+
+---
+
+## 5. Verified Artifact & SHA-256 Registry
+
+### Production Engine & Studio Binaries (`pascal-v1.2`, CUDA `12.8.93`, `sm_61` + Ivy Bridge)
+
+| Binary | Target | Static Audit (`SASS` / `Host ISA`) | SHA-256 |
+| :--- | :--- | :--- | :--- |
+| `bin/sfnx-inkling` | `INK_NCARD=2` Server | `sm_61` only, `dp4a=7,284`, `0` spills, `0` banned host ISA | `e80f99bd2f9419f2bb9ef5817dc3b77aa3f5b7971458e3f9a3efbb19b83d8f1f` |
+| `bin/sfnx-inkling-1gpu` | `INK_NCARD=1` Server | `sm_61` only, `0` spills, `0` banned host ISA | `c25cf2bf3f76881967120e732789c61436d3b880650f011f42b9918929b7d441` |
+| `bin/ink_run` | `INK_NCARD=2` CLI | `sm_61` only, `dp4a=7,284`, `0` banned host ISA | `3ff5a6c525afe01092f3e7964339fafff3601bd49703f598bf5562425e6b7de8` |
+| `bin/inkling-studio` | Native Linux GTK3 GUI | `0` Electron/Node, `0` banned host ISA | `9fe6dbf107a30171ef6d22c50c2d19440f78c319882c33ffdc0933f07406d0cc` |
+
+### Published Hugging Face Pascal `sm_61` GGUFs (`Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF`)
+
+| File | Size | SHA-256 |
+| :--- | :---: | :--- |
+| `Inkling-2-Mini-Pascal-GP104-Q4_1.gguf` | `14.98 GiB` | `a63d075af562e3926b68d5ca2c30bcc30046204a3c8149a8dbbb16051a791b06` |
+| `Inkling-2-Mini-Pascal-GP104-Q4_0.gguf` | `14.52 GiB` | `d7dbd977094af031b8c1610146901d095efd9292ee1c21cf9623c2fc4d1fd37e` |
+| `Inkling-2-Mini-P6000-Optimum.gguf` | `19.62 GiB` | `7179f7f05bf0e1cc9eb4e4afef254937ac91aa3e77ada796dd15bbd8c825f326` |
+| `Inkling-2-Mini-Q8_0.gguf` | `25.91 GiB` | `d57542f8aea5d7639beba5fc4ae7f584754916f63ac5d5a69328c27f652f45da` |
+| `dspark-Inkling-2-Mini-Z420-Q8_0.gguf` | `386 MiB` | `88967b6b7cc558117d786204b95b712137eca6b77c0835cc18752b4b2cc0e236` |
+
+---
+
+## 6. Per-Run Verification Checklist
+- [x] Engine commits, build flags (`sm_61` + Ivy Bridge), and portable `serve/*.json` launch configs recorded
+- [x] Method card 100% populated
+- [x] Separate prefill and decode medians logged (`N=3` physical balloons + `N=20` live `:8098` `coding_eval_v1` across all 3 models)
+- [x] Raw JSON artifacts committed under `results/`
+- [x] `nvidia-smi`, `sensors`, and `EDAC CE = 0` captured before & after every run
+- [x] Warm page cache / `100%` VRAM & `CLOCK` residency states explicitly documented
+- [x] Production `Q4R :8099` (`p6000-vision-gpu`) restored and verified healthy (`HTTP 200`, `131K`, `images: true`)

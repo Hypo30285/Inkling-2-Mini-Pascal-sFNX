@@ -22,11 +22,11 @@
 # ==============================================================================
 set -euo pipefail
 
-MASTER_GGUF="${MASTER_GGUF:-/mnt/storage_8tb_linux/models/gguf/Inkling-2-Mini-Q8_0/Inkling-2-Mini-Q8_0.gguf}"
-OUT_DIR="${OUT_DIR:-/mnt/storage_8tb_linux/models/gguf/Inkling-2-Mini}"
-NVME_DIR="${NVME_DIR:-/mnt/nvme_storage/models/gguf/Inkling-2-Mini}"
-LLAMA_QUANTIZE="${LLAMA_QUANTIZE:-/mnt/storage_8tb_linux/python_projects/llama.cpp-upstream/build/bin/llama-quantize}"
-STAGE_SCRIPT="${STAGE_SCRIPT:-/home/tom/projects/Local AI Harness/z420-stage-model.sh}"
+MASTER_GGUF="${MASTER_GGUF:-models/Inkling-2-Mini/Inkling-2-Mini-Q8_0.gguf}"
+OUT_DIR="${OUT_DIR:-models/Inkling-2-Mini}"
+NVME_DIR="${NVME_DIR:-}"
+LLAMA_QUANTIZE="${LLAMA_QUANTIZE:-llama-quantize}"
+STAGE_SCRIPT="${STAGE_SCRIPT:-}"
 
 THREADS="${THREADS:-12}"
 ONLY="all"

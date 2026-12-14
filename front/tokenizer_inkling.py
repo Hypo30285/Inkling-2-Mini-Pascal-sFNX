@@ -1133,7 +1133,7 @@ def main() -> int:
     if len(sys.argv) >= 3 and sys.argv[1] == "--self-test":
         return run_self_test(sys.argv[2])
     if len(sys.argv) == 2 and sys.argv[1] == "--self-test":
-        default_gguf = "/mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf"
+        default_gguf = "models/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf"
         return run_self_test(default_gguf)
     print(f"Usage: {sys.argv[0]} --self-test <path/to/Inkling-2-Mini.gguf>")
     return 2

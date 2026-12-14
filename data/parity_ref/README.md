@@ -26,6 +26,6 @@ python3 tools/ink_parity_cmp.py --compare-dirs data/parity_ref/ref_q4_1 data/par
 
 # Live isolated GPU run (only when GPUs are free / scheduled)
 python3 tools/ink_parity_cmp.py \
-  --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_1.gguf \
+  --model models/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_1.gguf \
   --quick --allow-live-gpu
 ```

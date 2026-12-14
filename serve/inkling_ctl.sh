@@ -103,7 +103,7 @@ stop_server() {
         [ -n "$fpid" ] && pids="$fpid"
     fi
     local matched
-    matched="$(pgrep -f "sfnx-inkling2-pascal.*front\\.server.*--port[= ]${PORT}(\$| )" 2>/dev/null || true)"
+    matched="$(pgrep -f "front\\.server.*--port[= ]${PORT}(\$| )" 2>/dev/null || true)"
     for mpid in $matched; do
         pids="${pids} ${mpid}"
     done

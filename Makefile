@@ -7,7 +7,8 @@
 .DEFAULT_GOAL := build
 .PHONY: build engine cli test gui isa-check sass-check clean
 
-CUDA ?= $(firstword $(wildcard /mnt/samsung_storage/toolchains/cuda128 /usr/local/cuda-12.9 /usr/local/cuda-12.8 /usr/local/cuda) /usr/local/cuda)
+# CUDA toolkit discovery (override with CUDA=/path/to/cuda-12.x NVCC=... HOSTCXX=...)
+CUDA ?= $(firstword $(wildcard $(CUDA_HOME) $(CUDA_PATH) /usr/local/cuda-12.9 /usr/local/cuda-12.8 /usr/local/cuda) /usr/local/cuda)
 NVCC ?= $(CUDA)/bin/nvcc
 CUOBJDUMP ?= $(firstword $(wildcard $(CUDA)/bin/cuobjdump $(CUDA)/lib/python3.12/site-packages/triton/backends/nvidia/bin/cuobjdump) cuobjdump)
 HOSTCXX ?= $(firstword $(wildcard $(CUDA)/bin/g++ $(CUDA)/bin/x86_64-conda-linux-gnu-g++) $(shell command -v g++-14 2>/dev/null) $(shell command -v g++-13 2>/dev/null) g++)

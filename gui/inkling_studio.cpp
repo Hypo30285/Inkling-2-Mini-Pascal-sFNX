@@ -373,10 +373,10 @@ struct GuiConfig {
 
 struct AdvancedSettings {
     // 1. Model & Speculation
-    std::string model_path = "/mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf";
+    std::string model_path = "models/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf";
     double model_size_gib = 19.62;
     bool dspark_enabled = true;
-    std::string dspark_path = "/mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf";
+    std::string dspark_path = "models/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf";
     int dspark_block = 8;
     double dspark_p_min = 0.0;
     double dspark_p_cum = 0.45;
@@ -1057,13 +1057,17 @@ static DriverAudit run_live_driver_audit(const std::vector<GpuReading>& gpus) {
     }
     std::string drv = !gpus.empty() ? gpus[0].driver_ver : "";
     std::string cuda_ver;
-    const char* nvcc_cands[] = {
-        "/mnt/samsung_storage/toolchains/cuda128/bin/nvcc",
-        "/usr/local/cuda-12.9/bin/nvcc",
-        "/usr/local/cuda-12.8/bin/nvcc",
-        "/usr/local/cuda/bin/nvcc",
-    };
-    for (const char* c : nvcc_cands) {
+    std::vector<std::string> nvcc_cands;
+    for (const char* env_k : {"CUDA", "CUDA_HOME", "CUDA_PATH"}) {
+        if (const char* ev = std::getenv(env_k); ev && *ev) {
+            nvcc_cands.push_back(std::string(ev) + "/bin/nvcc");
+        }
+    }
+    nvcc_cands.push_back("/usr/local/cuda-12.9/bin/nvcc");
+    nvcc_cands.push_back("/usr/local/cuda-12.8/bin/nvcc");
+    nvcc_cands.push_back("/usr/local/cuda/bin/nvcc");
+    for (const auto& cs : nvcc_cands) {
+        const char* c = cs.c_str();
         if (access(c, X_OK) != 0) continue;
         std::string cmd = std::string(c) + " --version 2>/dev/null";
         FILE* fp = popen(cmd.c_str(), "r");
@@ -1887,8 +1891,21 @@ static std::string resolve_ctl_script(const GuiConfig& cfg) {
     if (!cfg.ctl_script.empty()) return (access(cfg.ctl_script.c_str(), X_OK) == 0) ? cfg.ctl_script : "";
     if (access("./serve/inkling_ctl.sh", X_OK) == 0) return "./serve/inkling_ctl.sh";
     if (access("../serve/inkling_ctl.sh", X_OK) == 0) return "../serve/inkling_ctl.sh";
-    const char* known = "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/serve/inkling_ctl.sh";
-    if (access(known, X_OK) == 0) return known;
+    char exe_buf[PATH_MAX];
+    ssize_t elen = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+    if (elen > 0) {
+        exe_buf[elen] = '\0';
+        std::string dir(exe_buf);
+        size_t sl = dir.rfind('/');
+        if (sl != std::string::npos) {
+            std::string parent = dir.substr(0, sl);
+            size_t sl2 = parent.rfind('/');
+            if (sl2 != std::string::npos) {
+                std::string cand = parent.substr(0, sl2) + "/serve/inkling_ctl.sh";
+                if (access(cand.c_str(), X_OK) == 0) return cand;
+            }
+        }
+    }
     return "";
 }
 
