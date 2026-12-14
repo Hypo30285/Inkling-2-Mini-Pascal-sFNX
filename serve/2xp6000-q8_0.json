@@ -21,7 +21,7 @@
   "phase_trace": false,
   "dspark_block": 8,
   "dspark_p_min": 0.0,
-  "dspark_p_cum": 0.0,
+  "dspark_p_cum": 0.45,
   "min_drafts": 1,
   "route_profile": "",
   "host": "127.0.0.1",
@@ -42,5 +42,9 @@
     "penalty_last_n": 4096,
     "seed": 0
   },
-  "driver_note": "Supported on Factory NVIDIA 580 LTS (Quadro/Tesla) or nvdriver. CUDA 12.8/12.9 (< 13.0)."
+  "driver_note": "Supported on Factory NVIDIA 580 LTS (Quadro/Tesla) or nvdriver. CUDA 12.8/12.9 (< 13.0).",
+  "dspark_w1_vram": "auto",
+  "dspark_graphs": true,
+  "vhead_6p2": true,
+  "dspark_fasthead": 0
 }

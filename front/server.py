@@ -460,7 +460,11 @@ class EngineIPCClient:
             "cuda_graphs": bool(self.config.get("cuda_graphs", True)),
             "dspark_block": int(self.config.get("dspark_block", 8)),
             "dspark_p_min": float(self.config.get("dspark_p_min", 0.0)),
-            "dspark_p_cum": float(self.config.get("dspark_p_cum", 0.0)),
+            "dspark_p_cum": float(self.config.get("dspark_p_cum", 0.45)),
+            "dspark_w1_vram": str(self.config.get("dspark_w1_vram", "auto")),
+            "dspark_graphs": bool(self.config.get("dspark_graphs", True)),
+            "vhead_6p2": bool(self.config.get("vhead_6p2", True)),
+            "dspark_fasthead": int(self.config.get("dspark_fasthead", 0)),
             "route_profile": str(self.config.get("route_profile", "")),
         }
         if self.config.get("min_drafts") is not None:

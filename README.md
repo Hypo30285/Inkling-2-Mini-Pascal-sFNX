@@ -27,8 +27,8 @@
 
 `sfnx-inkling2-pascal` implements Thinking Machines' **`Inkling-2-Mini` (`inkling2_loop`)** directly in native Pascal `sm_61 __dp4a` CUDA kernels without `llama.cpp`'s 10.4 GiB static compute graph:
 
-- **Looped MoE Geometry:** `N_EMB = 2304`, `24` physical layers with looped core `[6, 18) × 3` passes (`48` virtual layers), `128` routed experts (`top-8`, `FF = 1152`), `SiTU` activation (`beta = 4.0`, `linear_beta = 25.0`), `AttnRes` (`block_size = 6`), `40` SWA (`1024`) + `8` global full-attention layers, `SCONV_K = 4` short convolutions, `200,058` unpadded vocabulary (`30.0` logit softcap).
-- **`DSpark` Block-Diffusion Speculative Drafter:** `3`-layer TP=`NCARD` drafter (`dspark-Inkling-2-Mini-Z420-Q8_0.gguf`, `386 MiB`) with `4`-tap target injection (`[5, 23, 41, 48]`), `7`-step RNN Markov head (`markov_w1` in host RAM = `0 MiB` VRAM), and rollback-safe short-conv snapshots.
+- **Looped MoE Geometry & Compact `sm_61` Kernels:** `N_EMB = 2304`, `24` physical layers with looped core `[6, 18) × 3` passes (`48` virtual layers), `128` routed experts (`top-8`, `FF = 1152`), `SiTU` activation (`beta = 4.0`, `linear_beta = 25.0`), `AttnRes` (`block_size = 6`), `40` SWA (`1024`) + `8` global full-attention layers, `SCONV_K = 4` short convolutions, `200,058` unpadded vocabulary (`30.0` logit softcap). Active-expert MoE compaction (`grid.y = min(N_EXP, T*TOP_K)`), coalesced `int4` Split-Q8 `Q4_K`/`Q6_K` with exact int32 `xsum`, auto-tuned `down` LPR (`4` for `Q4_0`/`Q4_1`, `8` for `Q8S`), `TB=8` `k_dense_q8s` (`T >= 5`), fused `float4` F32 `loop_control` (`-41%` loop-ctrl time), and lossless `6+2` split-plane `VHead6p2` LM head (`cols % 256 == 0`, `0 MiB` extra weight VRAM, `2.16×` faster target `lm_head`).
+- **`DSpark` Block-Diffusion Speculative Drafter (Speed v2):** `3`-layer TP=`NCARD` drafter (`dspark-Inkling-2-Mini-Z420-Q8_0.gguf`, `386 MiB`) with `4`-tap target injection (`[5, 23, 41, 48]`), `16B int4 4× __dp4a` `k_ds_gemm_q8s` (`body` cut `6.02 -> 1.97 ms/rd`), auto-VRAM `markov_w1` (`51.9 MiB` `Q8_0` when `free_after_reserve >= 256 MiB`, automatic host-RAM fallback on `2× 8 GB GP104`), per-card CUDA-graphed `DSpark` body & Markov head (`body_graphs[B]`, `markov_graph_{greedy,topk}`), pure-`sm_61` 4-pass radix Top-64, lossless `VHead6p2` (`dspark_fasthead=0`), adaptive cumulative-probability early-stop (`dspark_p_cum=0.45`, `min_drafts=1`, `T=1..8` pre-captured verify graphs), and rollback-safe short-conv snapshots (`7.4 -> 2.5 ms/rd`, `3.0×` faster).
 - **Exact Pascal `sm_61` + Ivy Bridge Host ISA Hygiene:**
   - Device SASS audited via `make sass-check`: strictly `sm_61` ONLY (`0` `HMMA/IMMA`, `0` `HFMA2/HMUL2/HADD2`, `>0` `IDP4A`).
   - Host binaries (engine + native GTK3 GUI) compiled strictly with `-march=ivybridge -mtune=ivybridge -mavx -msse4.2 -mf16c -mno-avx2 -mno-fma` and verified via `objdump -d` (`0` `AVX2`, `FMA3`, `BMI2`, or `AVX-512` instructions).
@@ -86,15 +86,18 @@ Zero divergences across all 5 Pascal quants (`results/gate2_parity_summary.json`
 
 ### 3. Physical VRAM-Balloon Hardware Matrix (`bin/vram_balloon` — GP104 & GP102) & Single-GPU (`INK_NCARD=1`)
 
-Real physical `cudaMalloc` VRAM balloons (`results/z420_eval_2gpu_and_balloons.json` & `results/z420_eval_1gpu_and_p5000.json`) quantify exact residency and the **`+12.9%` to `+15.3%` decode speedup of `nvdriver BAR1_P2P` vs. stock `HOST_UVA`**:
+Real physical `cudaMalloc` VRAM balloons (`results/z420_eval_2gpu_and_balloons.json` & `results/z420_eval_1gpu_and_p5000.json`, plus Speed v2 real coding prompt `N=3` medians) quantify exact residency and the **`+12.9%` to `+15.9%` decode speedup of `nvdriver BAR1_P2P` vs. stock `HOST_UVA`**:
 
 | Target Pascal Hardware Envelope | Quant & Config | Transport | `pp` Med (tok/s) | **`+ DSpark` `tg` Med (tok/s)** | Residency / Headroom |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **`2× 16 GB` Quadro P5000** (`16384 MiB`/card) | `Pure Q8_0 + KV8` (`32K`) | `BAR1_P2P` | `234.45` | **`62.07`** | `100% VRAM` (`>= 1.47 GiB` free) |
-| **`2× 11 GB` GTX 1080 Ti / Titan Xp** (`11264 MiB`/card) | `GP104-Q4_1 + KV8` (`32K`) | **`BAR1_P2P` (`nvdriver`)** | **`314.71`** | **`85.64`** (**`+15.3%`**) | `100% VRAM` (`>= 1.93 GiB` free) |
-| **`2× 11 GB` GTX 1080 Ti** *(Stock driver fallback)* | `GP104-Q4_1 + KV8` (`32K`) | `HOST_UVA` | `258.28` | `74.29` (`-13.3%`) | `100% VRAM` (`>= 1.93 GiB` free) |
-| **`2× 8 GB` GP104** (`1070/1080/P4000`, `8192 MiB`/card) | `GP104-Q4_0 + KV8` (`16K`) | **`BAR1_P2P` (`nvdriver`)** | **`169.23`** | **`76.07`** (**`+12.9%`**) | `CLOCK` (`87.0%` VRAM, `2673/3072`) |
-| **`2× 8 GB` GP104** *(Stock driver fallback)* | `GP104-Q4_0 + KV8` (`16K`) | `HOST_UVA` | `152.85` | `67.37` | `CLOCK` (`87.1%` VRAM, `2676/3072`) |
+| **`2× 11 GB` GTX 1080 Ti / Titan Xp (Speed v2)** (`11264 MiB`/card) | `GP104-Q4_1 + KV8` (`64K`, `VRAM w1`) | **`BAR1_P2P` (`nvdriver`)** | — | **`106.28` (`109.38` pk, `+15.9%`)** | `100% VRAM` (`>= 1.93 GiB` free, `256/256` exact) |
+| **`2× 11 GB` GTX 1080 Ti (Speed v2)** *(Stock driver fallback)* | `GP104-Q4_1 + KV8` (`64K`, `VRAM w1`) | `HOST_UVA` | — | `91.68` (`-13.7%`, `256/256` exact) | `100% VRAM` (`>= 1.93 GiB` free) |
+| **`2× 8 GB` GP104 (Speed v2)** (`1070/1080/P4000`, `8192 MiB`/card) | `GP104-Q4_0 + KV8` (`32K`, `host w1`) | **`BAR1_P2P` (`nvdriver`)** | — | **`94.50`** (`0` OOM) | `CLOCK` (`87.0%` VRAM, auto host-RAM `markov_w1`) |
+| **`2× 16 GB` Quadro P5000** (`16384 MiB`/card, v1.0 baseline) | `Pure Q8_0 + KV8` (`32K`) | `BAR1_P2P` | `234.45` | **`62.07`** | `100% VRAM` (`>= 1.47 GiB` free) |
+| **`2× 11 GB` GTX 1080 Ti / Titan Xp** (`11264 MiB`/card, v1.0 baseline) | `GP104-Q4_1 + KV8` (`32K`) | **`BAR1_P2P` (`nvdriver`)** | **`314.71`** | **`85.64`** (**`+15.3%`**) | `100% VRAM` (`>= 1.93 GiB` free) |
+| **`2× 11 GB` GTX 1080 Ti** *(v1.0 stock driver fallback)* | `GP104-Q4_1 + KV8` (`32K`) | `HOST_UVA` | `258.28` | `74.29` (`-13.3%`) | `100% VRAM` (`>= 1.93 GiB` free) |
+| **`2× 8 GB` GP104** (`1070/1080/P4000`, `8192 MiB`/card, v1.0 baseline) | `GP104-Q4_0 + KV8` (`16K`) | **`BAR1_P2P` (`nvdriver`)** | **`169.23`** | **`76.07`** (**`+12.9%`**) | `CLOCK` (`87.0%` VRAM, `2673/3072`) |
+| **`2× 8 GB` GP104** *(v1.0 stock driver fallback)* | `GP104-Q4_0 + KV8` (`16K`) | `HOST_UVA` | `152.85` | `67.37` | `CLOCK` (`87.1%` VRAM, `2676/3072`) |
 | **`1× 24 GB` Quadro P6000** (`INK_NCARD=1`) | `GP104-Q4_0` (`32K`) | `1-GPU` | `188.55` | **`56.69`** | `100% VRAM` (`>= 7.73 GiB` free) |
 | **`1× 24 GB` Quadro P6000** (`INK_NCARD=1`) | `GP104-Q4_1` (`32K`) | `1-GPU` | `230.03` (`pp512`) | **`47.83`** | `100% VRAM` (`>= 7.26 GiB` free) |
 | **`1× 24 GB` Quadro P6000** (`INK_NCARD=1`) | `P6000-Optimum + KV8` (`32K`) | `1-GPU` | `176.56` (`pp512`) | **`46.71`** | `100% VRAM` (`>= 2.63 GiB` free) |
@@ -102,18 +105,21 @@ Real physical `cudaMalloc` VRAM balloons (`results/z420_eval_2gpu_and_balloons.j
 
 ### 4. End-to-End Live OpenAI `:8098` `coding_eval_v1` (`N=20` Execution-Verified Suite)
 
-#### 4a. High-Accuracy CoT 1-Shot & Execution-Verified `<= 2` Self-Repair *(Recommended Production Recipe)*
+#### 4a. High-Accuracy CoT 1-Shot & Execution-Verified `<= 2` Self-Repair *(Speed v2 `pascal-v1.2` Production Recipe)*
 
-Powered by Pure-Pascal `sm_61` **GPU Top-128 + sparse penalties (`k_topk_rows`: `30` regs, `0 B` spills)**, **exact Leviathan/Chen stochastic `DSpark` rejection sampling**, **phase-aware split temperature (`T_think=0.6` inside `<|content_thinking|>` -> `T_ans=0.0` greedy inside `<|content_text|>`)**, **graceful thinking-budget closer (`24,576` tok -> `[200010, 200001, 200004]`)**, and **`presence_penalty=0.0` / `DRY=0.0`** (preventing identifier drift across thinking -> code). Retries (`<=2`) use zero-hint local execution feedback (real traceback / assertion / `g++ -O2 -std=c++17` error) with `retry_think_T=0.9` and incremented seeds (`42, 43, 44`):
+Powered by Stages 1–4B (**adaptive `DSpark` early-stop `p_cum=0.45` + `T=1..8` verify graphs**, **auto-VRAM `markov_w1` + CUDA-graphed `int4 4× __dp4a` `DSpark` + pure-`sm_61` radix Top-64**, **compact MoE with exact int32 `xsum` & `LPR=4/8`**, **`TB=8` dense + fused `float4` `loop_control`**, and **lossless `6+2` `VHead6p2` LM head with `dspark_fasthead=0`**), paired with **GPU Top-128 + sparse penalties**, **exact Leviathan/Chen stochastic `DSpark` rejection sampling**, **phase-aware split temperature (`T_think=0.6` -> `T_ans=0.0` zero-copy greedy)**, **graceful thinking-budget closer (`24,576` tok)**, and **`presence_penalty=0.0` / `DRY=0.0`**. Retries (`<=2`) use zero-hint local execution feedback with `retry_think_T=0.9` and incremented seeds (`42, 43, 44`):
 
-| Quantization (`+ DSpark`, `2× P6000`) | Size / Target GPUs | **`pass@1` (1-Shot)** | 1-Shot Tracks (`PyAlgo/PySys/C++17`) | **`repair <= 1`** | **`repair <= 2`** | Med `pp` / **Med `tg` (Peak)** | Thermal / `EDAC CE` |
+| Quantization (`+ DSpark`, `2× P6000`) | Size / Target GPUs | **`pass@1` (1-Shot)** | 1-Shot Tracks (`PyAlgo/PySys/C++17`) | **`repair <= 1`** | **`repair <= 2`** | Med `pp` / **Med `tg` (Peak)** | Speedup vs v1.1 / `EDAC CE` |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`P6000-Optimum`** *(Best 1-Shot)* | `19.62 GiB` (`2×/1× P6000/P40`) | **`20/20 (100.0%)`** | `10/10 · 5/5 · 5/5` | **`20/20 (100%)`** | **`20/20 (100%)`** | `285.8` / **`66.2`** (`88.4`) | `75°C` / `0` |
-| **`GP104-Q4_1`** *(Best `2× 1080 Ti`)* | **`14.98 GiB`** (`2× 1080 Ti`, `4× 8GB`) | **`18/20 (90.0%)`** | `9/10 · 4/5 · 5/5` | **`20/20 (100%)`** | **`20/20 (100%)`** | **`365.9`** / **`77.3`** (**`110.1`**) | `75°C` / `0` |
-| **`Pure Q8_0`** *(100% Lossless `Q8`)* | `25.91 GiB` (`2× P6000`, `2× P5000`) | **`17/20 (85.0%)`** | `9/10 · 5/5 · 3/5` | **`20/20 (100%)`** | **`20/20 (100%)`** | `289.1` / **`64.7`** (`85.1`) | `74–75°C` / `0` |
-| *Control: `P6000-Optimum` (`pen=0.5`)* | *Ablation (`presence_penalty=0.5`)* | *`16/20 (80.0%)`* | *`9/10 · 4/5 · 3/5`* | — | — | *`287.1` / `62.5` (`83.2`)* | *`75°C` / `0`* |
+| **`GP104-Q4_1`** *(Fastest · `2× 1080 Ti`)* | **`14.98 GiB`** (`2× 1080 Ti`, `4× 8GB`) | **`19/20 (95.0%)`** | `10/10 · 5/5 · 4/5` | **`20/20 (100%)`** | **`20/20 (100%)`** | **`407.2`** / **`103.7`** (**`145.9`**) | **`+34.2%`** (`77.3 -> 103.7`) / `0` |
+| **`P6000-Optimum`** *(Balanced `2×/1× P6000`)* | `19.62 GiB` (`2×/1× P6000/P40`) | **`19/20 (95.0%)`** | `9/10 · 5/5 · 5/5` | **`20/20 (100%)`** | **`20/20 (100%)`** | `348.1` / **`97.5`** (`117.8`) | **`+47.3%`** (`66.2 -> 97.5`) / `0` |
+| **`Pure Q8_0`** *(100% Lossless `Q8`)* | `25.91 GiB` (`2× P6000`, `2× P5000`) | **`20/20 (100.0%)`** | `10/10 · 5/5 · 5/5` | **`20/20 (100%)`** | **`20/20 (100%)`** | `343.4` / **`96.25`** (`120.3`) | **`+48.8%`** (`64.7 -> 96.25`) / `0` |
+| *v1.1 Baseline: `GP104-Q4_1` / `Opt` / `Q8_0`* | *Pre-Speed-Opt (`results/coding_eval_v1_repair_*.json`)* | *`18/20` · `20/20` · `17/20`* | — | *`20/20` all 3* | *`20/20` all 3* | *`77.3` / `66.2` / `64.7` med* | *Baseline / `0`* |
+| *Control: `P6000-Optimum` (`pen=0.5`)* | *Ablation (`presence_penalty=0.5`)* | *`16/20 (80.0%)`* | *`9/10 · 4/5 · 3/5`* | — | — | *`287.1` / `62.5` (`83.2`)* | *Thermal `75°C` / `0`* |
 
-> **Why `presence_penalty = 0.0` Matters:** Applying `presence_penalty = 0.5` across `<|content_thinking|>` + `<|content_text|>` penalized C++/Python struct and variable identifiers already mentioned during chain-of-thought (`16/20`). Setting `presence_penalty = 0.0` (with `DRY = 0.0`) flipped `P14`, `P17`, and `P20` cleanly to `PASS` and drove `P6000-Optimum` to **`20/20 (100.0%)` 1-shot**, `GP104-Q4_1` (`14.98 GiB`, `2× 1080 Ti`) to **`18/20 (90.0%)` 1-shot / `20/20 (100.0%)` @ `<=1` repair at `77.3 tok/s` (`110.1 tok/s` peak)**, and `Pure Q8_0` to **`17/20 (85.0%)` 1-shot / `20/20 (100.0%)` @ `<=1` repair** — with zero problems ever needing retry #2!
+> **Key Accuracy & Speed Findings:**
+> - **Why `presence_penalty = 0.0` + exact int32 `xsum` matter:** Setting `presence_penalty = 0.0` (`DRY = 0.0`) prevents identifier drift across `<|content_thinking|>` -> `<|content_text|>`, while replacing FP16-rounded `BlockQ8_1::s` with exact int32 `xsum` in `k_moe_gu_q4k_grp` cuts `Q4_K` quantization error `3.3×` (`1.086e-5` vs `3.527e-5`, `cos=1.0000000`). Across Speed v2, **`GP104-Q4_1`** reaches **`103.7 tok/s` med (`145.9` pk, `14/20` problems `>=100 tok/s`)** at **`19/20 (95%)` 1-shot / `20/20 (100%)` @ `<=1` repair**, **`P6000-Optimum`** hits **`97.5 tok/s` med (`117.8` pk, `+47.3%`)** at **`19/20 (95%)` 1-shot / `20/20 (100%)`**, and **`Pure Q8_0`** hits **`96.25 tok/s` med (`120.3` pk, `+48.8%`)** at **`20/20 (100.0%)` 1-shot** — with zero problems needing retry #2!
+> - **Why `dspark_fasthead = 0` (Lossless `VHead6p2` Only):** Spherical k-means clustering (`K=128..384`) on `output.weight` was empirically tested and ruled out (`dspark_acc` collapsed `61.0% -> 17.7%–28.0%` because `DSpark`'s RNN `markov_w2` shifts winning tokens outside `output.weight` clusters). Lossless `6+2` (`vhead_6p2=true, dspark_fasthead=0`) already cuts target `lm_head` `2.16×` (`1.79 -> 0.83 ms/step`) and total `DSpark` `3.0×` (`7.4 -> 2.5 ms/rd`) with `256/256` bit-exact parity (`max_err = 0.000e+00`).
 
 ```bash
 # Reproduce strict 1-shot coding_eval_v1 (N=20)
@@ -147,9 +153,9 @@ python3 bench/coding_eval_v1_repair.py \
 
 ### 5. Static Audit Gates (Both `INK_NCARD=2` and `INK_NCARD=1`)
 
-- **`make sass-check`:** `.target sm_61` ONLY · `mma = 0` · `f16x2/sm70_ops = 0` · `dp4a = 1,908` · `0 B` stack frame / `0` spills · `k_topk_rows = 30` regs / `3,148 B` smem · `max_regs <= 64` · `max_smem <= 48 KB`.
+- **`make sass-check`:** `.target sm_61` ONLY · `mma = 0` · `f16x2/sm70_ops = 0` · `dp4a = 7,284` · `0 B` stack frame / `0` spills · `k_topk_rows = 30` regs / `3,148 B` smem · `k_ds_radix_top64 = 30` regs / `1,100 B` smem · `max_regs <= 64` · `max_smem <= 48 KB`.
 - **`make isa-check`:** `banned_host_isa = 0` (`AVX2/FMA3/BMI2/AVX-512`) across `bin/sfnx-inkling`, `bin/ink_run`, `bin/sfnx-inkling-1gpu`, and `bin/inkling-studio`.
-- **Unit & Integration Tests:** `./bin/unit_tests` (`65/65` 2-GPU incl. bit-exact GPU Top-128 + sparse penalties + wide-tie + Leviathan/Chen exact target distribution, `56/56` 1-GPU), `front/tokenizer_inkling.py --self-test` (`6/6`), `front/server.py --self-test` (`8/8`), `bin/inkling-studio --self-test` (`7/7`), `gui/inkling_studio.py --self-test` (`6/6`), `bench/coding_eval_v1.py --self-test` (`20/20`).
+- **Unit & Integration Tests:** `./bin/unit_tests` (`145/145` 2-GPU & `136/136` 1-GPU incl. Suite `[7]` `28/28` lossless `VHead6p2` `max_err=0.0`, radix Top-64, GPU Top-128 + sparse penalties, Leviathan/Chen stochastic target distribution, exact int32 `xsum` MoE, `TB=8` dense & fused `loop_ctrl`), `front/tokenizer_inkling.py --self-test` (`6/6`), `front/server.py --self-test` (`8/8`), `bin/inkling-studio --self-test` (`7/7`), `gui/inkling_studio.py --self-test` (`6/6`), `bench/coding_eval_v1.py --self-test` (`20/20`).
 
 ---
 
@@ -205,7 +211,7 @@ All three Studio interfaces share the same layout, live telemetry, and full engi
 - **4-Tab Notebook:**
   1. **💬 Chat** — Streaming SSE with `[Thinking]` blocks, per-turn `[⚡ Decode | PP | DSpark | Think tok]` footer, quick prompt chips, Send/Stop/Copy/Clear.
   2. **⚙️ Advanced Settings** — Live per-card **VRAM Fit Meter** plus 4 clean grouped sections covering every engine knob:
-     - *Model & Speculation:* model `.gguf`, `DSpark` enable & drafter `.gguf`, `block_size` (`1..8`), `p_min`, `p_cum_min`, `min_drafts`, `CUDA Graphs`, `INK_PHASE_TRACE`
+     - *Model & Speculation:* model `.gguf`, `DSpark` enable & drafter `.gguf`, `block_size` (`1..8`), `p_min`, `p_cum_min` (`0.45`), `min_drafts` (`1`), `markov_w1` VRAM (`auto`/`on`/`off`), `DSpark` CUDA Graphs, `VHead 6+2` lossless head, `DSpark FastHead` (`0` default), `CUDA Graphs`, `INK_PHASE_TRACE`
      - *Context & KV:* `4K..262K`, `FP16` vs `KV8`, batch lanes (`1..8`), prefill chunk `PF_C` (`64/128/256`)
      - *Sampling & Decoding:* Temperature, split Think Temp vs Answer Temp, Top-P, Top-K, Min-P, Repeat/Presence/Frequency penalties, Penalty Last-N, Max Output Tokens, Thinking Token Budget, Seed, Stop Sequences, Tool Calling & Structured JSON toggles
      - *Pascal Hardware & P2P:* `CUDA_VISIBLE_DEVICES`, `NCARD` (`1/2/4/8`), Transport (`auto/bar1/host`), `INK_RING_F32`, GPU Reserve MiB, ExpertCache RAM GiB, Arena toggle, Route Profile path, Host/Port/API Key
@@ -241,7 +247,7 @@ curl -s http://127.0.0.1:8098/v1/chat/completions \
 ### Engine Subprocess IPC Protocol (`front/server.py` <-> `bin/sfnx-inkling`)
 
 `bin/sfnx-inkling` communicates over newline-delimited JSON on `stdin` / `stdout`:
-- `{"cmd":"init","model":"...","dspark":"...","max_ctx":32768,"kv8":false,"p2p_mode":"auto","ring_f32":false,"gpu_reserve_mib":1024,"expert_ram_gib":-1,"cuda_graphs":true,"dspark_block":8,"dspark_p_min":0.0,"dspark_p_cum":0.0,"route_profile":""}`
+- `{"cmd":"init","model":"...","dspark":"...","max_ctx":32768,"kv8":false,"p2p_mode":"auto","ring_f32":false,"gpu_reserve_mib":1024,"expert_ram_gib":-1,"cuda_graphs":true,"dspark_block":8,"dspark_p_min":0.0,"dspark_p_cum":0.45,"min_drafts":1,"dspark_w1_vram":"auto","dspark_graphs":true,"vhead_6p2":true,"dspark_fasthead":0,"route_profile":""}`
   -> `{"ok":true,"n_vocab":200058,"transport":"BAR1_P2P","driver":"...","vram_used_mib":[...],"vram_free_mib":[...]}`
 - `{"cmd":"generate","req_id":1,"tokens":[...],"max_tokens":1024,"temp":0.6,"think_temp":0.6,"ans_temp":0.0,"top_p":0.95,"top_k":50,"min_p":0.0,"repeat_penalty":1.0,"presence_penalty":0.0,"frequency_penalty":0.0,"penalty_last_n":64,"seed":0,"stop_tokens":[200006]}`
   -> streams `{"event":"tok","req_id":1,"token":123,"is_draft":true,"t_ms":...}` and finishes with `{"event":"done","req_id":1,"pp_tok":N,"pp_ms":...,"tg_tok":M,"tg_ms":...,"dspark_acc":0.74,"dspark_tok_per_rd":4.2}`

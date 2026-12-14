@@ -379,8 +379,12 @@ struct AdvancedSettings {
     std::string dspark_path = "/mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf";
     int dspark_block = 8;
     double dspark_p_min = 0.0;
-    double dspark_p_cum = 0.0;
+    double dspark_p_cum = 0.45;
     int min_drafts = 1;
+    std::string dspark_w1_vram = "auto";
+    bool dspark_graphs = true;
+    bool vhead_6p2 = true;
+    int dspark_fasthead = 0;
     bool cuda_graphs = true;
     bool phase_trace = false;
 
@@ -543,6 +547,9 @@ struct AdvWidgets {
     GtkWidget* pmin_spin = nullptr;
     GtkWidget* pcum_spin = nullptr;
     GtkWidget* mindraft_spin = nullptr;
+    GtkWidget* w1vram_combo = nullptr;
+    GtkWidget* dsgraphs_check = nullptr;
+    GtkWidget* vhead6p2_check = nullptr;
     GtkWidget* graphs_check = nullptr;
     GtkWidget* phase_check = nullptr;
 
@@ -829,6 +836,10 @@ static std::string serialize_custom_profile_json(const AdvancedSettings& a) {
        << "  \"dspark_p_min\": " << a.dspark_p_min << ",\n"
        << "  \"dspark_p_cum\": " << a.dspark_p_cum << ",\n"
        << "  \"min_drafts\": " << a.min_drafts << ",\n"
+       << "  \"dspark_w1_vram\": \"" << mjson::escape_string(a.dspark_w1_vram) << "\",\n"
+       << "  \"dspark_graphs\": " << (a.dspark_graphs ? "true" : "false") << ",\n"
+       << "  \"vhead_6p2\": " << (a.vhead_6p2 ? "true" : "false") << ",\n"
+       << "  \"dspark_fasthead\": " << a.dspark_fasthead << ",\n"
        << "  \"cuda_graphs\": " << (a.cuda_graphs ? "true" : "false") << ",\n"
        << "  \"phase_trace\": " << (a.phase_trace ? "true" : "false") << ",\n"
        << "  \"max_ctx\": " << a.max_ctx << ",\n"
@@ -877,8 +888,12 @@ static bool parse_custom_profile_json(const std::string& json_str, AdvancedSetti
     if (auto* v = root.get("dspark"); v && v->is_string()) a.dspark_path = v->str_val;
     if (auto* v = root.get("dspark_block"); v && v->is_number()) a.dspark_block = static_cast<int>(v->as_int(8));
     if (auto* v = root.get("dspark_p_min"); v && v->is_number()) a.dspark_p_min = v->as_double(0.0);
-    if (auto* v = root.get("dspark_p_cum"); v && v->is_number()) a.dspark_p_cum = v->as_double(0.0);
+    if (auto* v = root.get("dspark_p_cum"); v && v->is_number()) a.dspark_p_cum = v->as_double(0.45);
     if (auto* v = root.get("min_drafts"); v && v->is_number()) a.min_drafts = static_cast<int>(v->as_int(1));
+    if (auto* v = root.get("dspark_w1_vram"); v && v->is_string()) a.dspark_w1_vram = v->str_val;
+    if (auto* v = root.get("dspark_graphs"); v && v->is_bool()) a.dspark_graphs = v->bool_val;
+    if (auto* v = root.get("vhead_6p2"); v && v->is_bool()) a.vhead_6p2 = v->bool_val;
+    if (auto* v = root.get("dspark_fasthead"); v && v->is_number()) a.dspark_fasthead = static_cast<int>(v->as_int(0));
     if (auto* v = root.get("cuda_graphs"); v && v->is_bool()) a.cuda_graphs = v->bool_val;
     if (auto* v = root.get("phase_trace"); v && v->is_bool()) a.phase_trace = v->bool_val;
     if (auto* v = root.get("max_ctx"); v && v->is_number()) a.max_ctx = static_cast<int>(v->as_int(262144));
@@ -1365,6 +1380,9 @@ static AdvancedSettings read_adv_from_ui() {
     a.dspark_p_min = gtk_spin_button_get_value(reinterpret_cast<GtkSpinButton*>(w.pmin_spin));
     a.dspark_p_cum = gtk_spin_button_get_value(reinterpret_cast<GtkSpinButton*>(w.pcum_spin));
     a.min_drafts = gtk_spin_button_get_value_as_int(reinterpret_cast<GtkSpinButton*>(w.mindraft_spin));
+    if (const char* id = gtk_combo_box_get_active_id(reinterpret_cast<GtkComboBox*>(w.w1vram_combo))) a.dspark_w1_vram = id;
+    a.dspark_graphs = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(w.dsgraphs_check)) != 0;
+    a.vhead_6p2 = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(w.vhead6p2_check)) != 0;
     a.cuda_graphs = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(w.graphs_check)) != 0;
     a.phase_trace = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(w.phase_check)) != 0;
 
@@ -1997,6 +2015,9 @@ static void apply_adv_to_ui(const AdvancedSettings& a) {
     gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.pmin_spin), a.dspark_p_min);
     gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.pcum_spin), a.dspark_p_cum);
     gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.mindraft_spin), a.min_drafts);
+    gtk_combo_box_set_active_id(reinterpret_cast<GtkComboBox*>(w.w1vram_combo), a.dspark_w1_vram.c_str());
+    gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(w.dsgraphs_check), a.dspark_graphs ? 1 : 0);
+    gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(w.vhead6p2_check), a.vhead_6p2 ? 1 : 0);
     gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(w.graphs_check), a.cuda_graphs ? 1 : 0);
     gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(w.phase_check), a.phase_trace ? 1 : 0);
     gtk_combo_box_set_active_id(reinterpret_cast<GtkComboBox*>(w.ctx_combo), std::to_string(a.max_ctx).c_str());
@@ -2303,8 +2324,12 @@ static GtkWidget* build_advanced_settings_tab() {
     w.graphs_check = gtk_check_button_new_with_label("CUDA Graphs");
     w.phase_check  = gtk_check_button_new_with_label("INK_PHASE_TRACE");
     g_signal_connect_data(w.dspark_check, "toggled", reinterpret_cast<void*>(update_vram_fit_ui), nullptr, nullptr, 0);
+    w.dsgraphs_check = gtk_check_button_new_with_label("DSpark Graphs");
+    w.vhead6p2_check = gtk_check_button_new_with_label("6+2 LM Head");
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_flags), w.dspark_check, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_flags), w.graphs_check, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_flags), w.dsgraphs_check, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_flags), w.vhead6p2_check, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_flags), w.phase_check, 0, 0, 0);
     add_grid_row(g1, 3, "Engine Toggles:", ds_flags);
 
@@ -2313,6 +2338,10 @@ static GtkWidget* build_advanced_settings_tab() {
     w.pmin_spin     = gtk_spin_button_new_with_range(0.0, 1.0, 0.05); gtk_spin_button_set_digits(reinterpret_cast<GtkSpinButton*>(w.pmin_spin), 2);
     w.pcum_spin     = gtk_spin_button_new_with_range(0.0, 1.0, 0.05); gtk_spin_button_set_digits(reinterpret_cast<GtkSpinButton*>(w.pcum_spin), 2);
     w.mindraft_spin = gtk_spin_button_new_with_range(0, 7, 1);
+    w.w1vram_combo  = gtk_combo_box_text_new();
+    gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.w1vram_combo), "auto", "auto");
+    gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.w1vram_combo), "1",    "vram");
+    gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.w1vram_combo), "0",    "host");
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_nums), gtk_label_new("block:"), 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_nums), w.dblock_spin, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_nums), gtk_label_new("p_min:"), 0, 0, 0);
@@ -2321,6 +2350,8 @@ static GtkWidget* build_advanced_settings_tab() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_nums), w.pcum_spin, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_nums), gtk_label_new("min_drafts:"), 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_nums), w.mindraft_spin, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_nums), gtk_label_new("w1_vram:"), 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_nums), w.w1vram_combo, 0, 0, 0);
     add_grid_row(g1, 4, "DSpark Tuning:", ds_nums);
     gtk_container_add(reinterpret_cast<GtkContainer*>(f1), g1);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(outer), f1, 0, 1, 0);

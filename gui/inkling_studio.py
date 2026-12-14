@@ -145,8 +145,12 @@ class AdvancedSettings:
     dspark: str = "/mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf"
     dspark_block: int = 8
     dspark_p_min: float = 0.0
-    dspark_p_cum: float = 0.0
+    dspark_p_cum: float = 0.45
     min_drafts: int = 1
+    dspark_w1_vram: str = "auto"
+    dspark_graphs: bool = True
+    vhead_6p2: bool = True
+    dspark_fasthead: int = 0
     cuda_graphs: bool = True
     phase_trace: bool = False
 
@@ -201,6 +205,10 @@ class AdvancedSettings:
             "dspark_p_min": self.dspark_p_min,
             "dspark_p_cum": self.dspark_p_cum,
             "min_drafts": self.min_drafts,
+            "dspark_w1_vram": self.dspark_w1_vram,
+            "dspark_graphs": self.dspark_graphs,
+            "vhead_6p2": self.vhead_6p2,
+            "dspark_fasthead": self.dspark_fasthead,
             "cuda_graphs": self.cuda_graphs,
             "phase_trace": self.phase_trace,
             "max_ctx": self.max_ctx,
@@ -671,6 +679,9 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
             self.v_pmin = tk.DoubleVar(value=a.dspark_p_min)
             self.v_pcum = tk.DoubleVar(value=a.dspark_p_cum)
             self.v_mindraft = tk.IntVar(value=a.min_drafts)
+            self.v_w1vram = tk.StringVar(value=a.dspark_w1_vram)
+            self.v_dsgraphs = tk.BooleanVar(value=a.dspark_graphs)
+            self.v_vhead6p2 = tk.BooleanVar(value=a.vhead_6p2)
             self.v_graphs = tk.BooleanVar(value=a.cuda_graphs)
             self.v_phase = tk.BooleanVar(value=a.phase_trace)
 
@@ -737,6 +748,8 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
             r = ttk.Frame(s1); r.pack(fill="x", pady=2)
             ttk.Checkbutton(r, text="Enable DSpark", variable=self.v_ds_en, command=self._refresh_vram_fit).pack(side="left", padx=4)
             ttk.Checkbutton(r, text="CUDA Graphs", variable=self.v_graphs).pack(side="left", padx=4)
+            ttk.Checkbutton(r, text="DSpark Graphs", variable=self.v_dsgraphs).pack(side="left", padx=4)
+            ttk.Checkbutton(r, text="6+2 LM Head", variable=self.v_vhead6p2).pack(side="left", padx=4)
             ttk.Checkbutton(r, text="INK_PHASE_TRACE", variable=self.v_phase).pack(side="left", padx=4)
 
             r = ttk.Frame(s1); r.pack(fill="x", pady=2)
@@ -748,6 +761,8 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
             ):
                 ttk.Label(r, text=lbl).pack(side="left", padx=(6, 2))
                 ttk.Spinbox(r, textvariable=var, from_=lo, to=hi, increment=inc, width=6).pack(side="left")
+            ttk.Label(r, text="w1_vram:").pack(side="left", padx=(6, 2))
+            ttk.Combobox(r, textvariable=self.v_w1vram, state="readonly", width=6, values=["auto", "1", "0"]).pack(side="left")
 
             # Section 2: Context & KV
             s2 = ttk.LabelFrame(inner, text=" 2. Context & KV Cache ", padding=6)
@@ -899,6 +914,10 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
                 dspark_p_min=float(self.v_pmin.get()),
                 dspark_p_cum=float(self.v_pcum.get()),
                 min_drafts=int(self.v_mindraft.get()),
+                dspark_w1_vram=self.v_w1vram.get(),
+                dspark_graphs=bool(self.v_dsgraphs.get()),
+                vhead_6p2=bool(self.v_vhead6p2.get()),
+                dspark_fasthead=0,
                 cuda_graphs=bool(self.v_graphs.get()),
                 phase_trace=bool(self.v_phase.get()),
                 max_ctx=int(self.v_ctx.get()),

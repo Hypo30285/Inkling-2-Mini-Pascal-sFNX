@@ -301,10 +301,10 @@
               <option value="14.51">Inkling-2-Mini-Pascal-GP104-Q4_0 (14.51 GiB)</option>
             </select>
           </div>
-          <div class="field-row"><label>DSpark Speculation</label><div class="field-inline"><label><input type="checkbox" id="s-dspark-en" checked> Enable DSpark</label><label><input type="checkbox" id="s-graphs" checked> CUDA Graphs</label><label><input type="checkbox" id="s-phase"> INK_PHASE_TRACE</label></div></div>
+          <div class="field-row"><label>DSpark Speculation</label><div class="field-inline"><label><input type="checkbox" id="s-dspark-en" checked> Enable DSpark</label><label><input type="checkbox" id="s-graphs" checked> CUDA Graphs</label><label><input type="checkbox" id="s-dsgraphs" checked> DSpark Graphs</label><label><input type="checkbox" id="s-vhead6p2" checked> 6+2 LM Head</label><label><input type="checkbox" id="s-phase"> INK_PHASE_TRACE</label></div></div>
           <div class="field-row"><label>DSpark .gguf</label><input class="ctrl-input" id="s-dspark" value="/mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf"></div>
-          <div class="field-row"><label>Block / Min Drafts</label><div class="field-inline">block_size <input class="ctrl-input" id="s-dblock" type="number" min="1" max="8" value="8" style="width:65px"> min_drafts <input class="ctrl-input" id="s-mindraft" type="number" min="0" max="7" value="1" style="width:65px"></div></div>
-          <div class="field-row"><label>p_min / p_cum_min</label><div class="field-inline">p_min <input class="ctrl-input" id="s-pmin" type="number" step="0.05" min="0" max="1" value="0.0" style="width:72px"> p_cum_min <input class="ctrl-input" id="s-pcum" type="number" step="0.05" min="0" max="1" value="0.0" style="width:72px"></div></div>
+          <div class="field-row"><label>Block / Min Drafts</label><div class="field-inline">block_size <input class="ctrl-input" id="s-dblock" type="number" min="1" max="8" value="8" style="width:65px"> min_drafts <input class="ctrl-input" id="s-mindraft" type="number" min="0" max="7" value="1" style="width:65px"> w1_vram <select class="ctrl-select" id="s-w1vram" style="width:82px"><option value="auto" selected>auto</option><option value="1">vram</option><option value="0">host</option></select></div></div>
+          <div class="field-row"><label>p_min / p_cum_min</label><div class="field-inline">p_min <input class="ctrl-input" id="s-pmin" type="number" step="0.05" min="0" max="1" value="0.0" style="width:72px"> p_cum_min <input class="ctrl-input" id="s-pcum" type="number" step="0.05" min="0" max="1" value="0.45" style="width:72px"></div></div>
         </div>
 
         <!-- Section 2: Context & KV -->
@@ -565,10 +565,14 @@ function collectSettings() {
     model: $('s-model').value.trim(),
     dspark_enabled: $('s-dspark-en').checked,
     dspark: $('s-dspark').value.trim(),
-    dspark_block: parseInt($('s-dblock').value, 10) || 8,
-    min_drafts: parseInt($('s-mindraft').value, 10) || 1,
-    dspark_p_min: parseFloat($('s-pmin').value) || 0.0,
-    dspark_p_cum: parseFloat($('s-pcum').value) || 0.0,
+    dspark_block: Number.isFinite(parseInt($('s-dblock').value, 10)) ? parseInt($('s-dblock').value, 10) : 8,
+    min_drafts: Number.isFinite(parseInt($('s-mindraft').value, 10)) ? parseInt($('s-mindraft').value, 10) : 1,
+    dspark_p_min: Number.isFinite(parseFloat($('s-pmin').value)) ? parseFloat($('s-pmin').value) : 0.0,
+    dspark_p_cum: Number.isFinite(parseFloat($('s-pcum').value)) ? parseFloat($('s-pcum').value) : 0.45,
+    dspark_w1_vram: $('s-w1vram') ? $('s-w1vram').value : 'auto',
+    dspark_graphs: $('s-dsgraphs') ? $('s-dsgraphs').checked : true,
+    vhead_6p2: $('s-vhead6p2') ? $('s-vhead6p2').checked : true,
+    dspark_fasthead: 0,
     cuda_graphs: $('s-graphs').checked,
     phase_trace: $('s-phase').checked,
     max_ctx: parseInt($('s-ctx').value, 10) || 32768,
