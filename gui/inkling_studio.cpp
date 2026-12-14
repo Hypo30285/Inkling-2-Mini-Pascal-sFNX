@@ -112,6 +112,7 @@ enum {
     GTK_POLICY_AUTOMATIC = 1,
     GTK_POLICY_NEVER = 2,
     GTK_STYLE_PROVIDER_PRIORITY_APPLICATION = 600,
+    GTK_STYLE_PROVIDER_PRIORITY_USER = 800,
     GTK_FILE_CHOOSER_ACTION_OPEN = 0,
     GTK_RESPONSE_ACCEPT = -3,
     GTK_RESPONSE_CANCEL = -6,
@@ -156,6 +157,7 @@ void gtk_container_set_border_width(GtkContainer* container, guint border_width)
 
 GtkWidget* gtk_notebook_new(void);
 int gtk_notebook_append_page(GtkNotebook* notebook, GtkWidget* child, GtkWidget* tab_label);
+void gtk_notebook_set_current_page(GtkNotebook* notebook, int page_num);
 
 GtkWidget* gtk_label_new(const char* str);
 void gtk_label_set_text(GtkLabel* label, const char* str);
@@ -250,80 +252,608 @@ void g_set_application_name(const char* application_name);
 } // extern "C"
 
 // -----------------------------------------------------------------------------
-// CSS Styling & Mandatory Pascal Driver Guide
+// High-Contrast WCAG AAA CSS Styling (Immune to Ubuntu Yaru Light/Dark Overrides)
 // -----------------------------------------------------------------------------
-static const char* kStudioCss = R"CSS(
-window.studio-light {
-    background-color: #E8F2FC;
-    color: #0D1B2A;
+static const char* kStudioDarkCss = R"CSS(
+* {
+    text-shadow: none;
+    -gtk-icon-shadow: none;
 }
-window.studio-dark {
-    background-color: #111827;
-    color: #E5EDF7;
+window, box, grid, paned, scrolledwindow, viewport, notebook, notebook > stack {
+    background-color: #0E1525;
+    background-image: none;
+    color: #F8FAFC;
+}
+label {
+    color: #F8FAFC;
+    background-color: transparent;
+    font-size: 10pt;
 }
 .header-strip {
-    background-color: #0B1F38;
-    color: #C7EBFF;
-    padding: 4px 8px;
-    border-bottom: 2px solid #00B0FF;
+    background-color: #091426;
+    background-image: none;
+    color: #FFFFFF;
+    padding: 5px 8px;
+    border-bottom: 2px solid #38BDF8;
+}
+.header-strip label {
+    color: #FFFFFF;
 }
 .mode-strip {
-    background-color: #102B48;
-    color: #D7ECFA;
-    padding: 3px 8px;
-    border-bottom: 1px solid #0277BD;
+    background-color: #102038;
+    background-image: none;
+    color: #FFFFFF;
+    padding: 4px 8px;
+    border-bottom: 1px solid #3B5B8A;
+}
+.mode-strip label {
+    color: #FFFFFF;
+    font-weight: 600;
 }
 .telemetry-strip {
-    background-color: #0D1A2B;
-    color: #B2EBF2;
-    padding: 4px 8px;
-    border-bottom: 1px solid #1E3A5F;
+    background-color: #0A1322;
+    background-image: none;
+    color: #F1F5F9;
+    padding: 5px 8px;
+    border-bottom: 1px solid #334E73;
     font-family: "Ubuntu Mono", "Monospace", monospace;
-    font-size: 9pt;
+    font-size: 9.5pt;
 }
 .telemetry-chip {
-    background-color: #14253B;
-    border: 1px solid #234166;
-    border-radius: 5px;
-    padding: 3px 7px;
+    background-color: #152238;
+    background-image: none;
+    border: 1px solid #4A6894;
+    border-radius: 6px;
+    padding: 4px 8px;
 }
-.studio-light textview, .studio-light textview text {
-    background-color: #F8FBFF;
-    color: #0F2030;
-    font-family: "Ubuntu", "Sans", sans-serif;
+.telemetry-chip label {
+    color: #F1F5F9;
+    font-family: "Ubuntu Mono", "Monospace", monospace;
+    font-size: 9.5pt;
+    font-weight: 600;
+}
+notebook > header {
+    background-color: #0A111F;
+    background-image: none;
+    border-bottom: 2px solid #3B5278;
+}
+notebook > header tabs tab {
+    background-color: #152035;
+    background-image: none;
+    color: #E2E8F0;
+    border: 1px solid #334A6E;
+    border-bottom: none;
+    border-radius: 6px 6px 0 0;
+    padding: 6px 14px;
+    margin: 2px 2px 0 2px;
+}
+notebook > header tabs tab label {
+    color: #E2E8F0;
+    font-weight: 600;
+}
+notebook > header tabs tab:hover {
+    background-color: #1E304F;
+}
+notebook > header tabs tab:checked {
+    background-color: #1E3A5F;
+    border-color: #38BDF8;
+    border-bottom: 3px solid #38BDF8;
+}
+notebook > header tabs tab:checked label {
+    color: #FFFFFF;
+    font-weight: 700;
+}
+frame {
+    background-color: transparent;
+}
+frame > border {
+    background-color: #152034;
+    background-image: none;
+    border: 1.5px solid #4A658A;
+    border-radius: 6px;
+    padding: 4px;
+}
+frame > label {
+    color: #7DD3FC;
+    background-color: #0E1525;
+    font-weight: 700;
     font-size: 10.5pt;
+    padding: 0 6px;
 }
-.studio-dark textview, .studio-dark textview text {
-    background-color: #1A2334;
-    color: #E5EDF7;
+entry, spinbutton, spinbutton entry {
+    background-color: #070D17;
+    background-image: none;
+    color: #FFFFFF;
+    caret-color: #38BDF8;
+    border: 1.5px solid #5B78A3;
+    border-radius: 5px;
+    padding: 4px 7px;
+    font-size: 10pt;
+}
+entry:focus, spinbutton:focus, spinbutton entry:focus {
+    border-color: #38BDF8;
+    box-shadow: 0 0 0 1px #38BDF8;
+}
+entry selection, textview text selection {
+    background-color: #0284C7;
+    color: #FFFFFF;
+}
+spinbutton button {
+    background-color: #20314D;
+    background-image: none;
+    color: #FFFFFF;
+    border: 1px solid #5B78A3;
+    padding: 2px 6px;
+}
+spinbutton button:hover {
+    background-color: #2E466E;
+}
+button, combobox button {
+    background-color: #1F304B;
+    background-image: none;
+    color: #FFFFFF;
+    border: 1.5px solid #5B78A3;
+    border-radius: 5px;
+    padding: 4px 10px;
+    font-size: 9.5pt;
+    font-weight: 600;
+}
+button label, combobox button label, combobox cellview {
+    color: #FFFFFF;
+}
+button:hover, combobox button:hover {
+    background-color: #2B4266;
+    border-color: #7DD3FC;
+}
+button:active, combobox button:checked {
+    background-color: #172740;
+}
+button:disabled {
+    background-color: #141C2B;
+    border-color: #2A3852;
+    color: #7C8FA8;
+}
+button:disabled label {
+    color: #7C8FA8;
+}
+button.primary-btn {
+    background-color: #0369A1;
+    border-color: #38BDF8;
+    color: #FFFFFF;
+    font-weight: 700;
+}
+button.primary-btn:hover {
+    background-color: #0284C7;
+}
+button.danger-btn {
+    background-color: #991B1B;
+    border-color: #F87171;
+    color: #FFFFFF;
+    font-weight: 700;
+}
+button.danger-btn:hover {
+    background-color: #B91C1C;
+}
+checkbutton {
+    color: #F8FAFC;
+    padding: 2px 4px;
+}
+checkbutton label {
+    color: #F8FAFC;
+    font-weight: 500;
+}
+checkbutton check {
+    background-color: #070D17;
+    background-image: none;
+    border: 2px solid #7C96BA;
+    border-radius: 3px;
+    min-width: 15px;
+    min-height: 15px;
+}
+checkbutton check:checked {
+    background-color: #0284C7;
+    border-color: #7DD3FC;
+    color: #FFFFFF;
+}
+menu, popover {
+    background-color: #131E33;
+    background-image: none;
+    color: #FFFFFF;
+    border: 1.5px solid #5B78A3;
+}
+menuitem {
+    background-color: #131E33;
+    background-image: none;
+    color: #FFFFFF;
+    padding: 5px 10px;
+}
+menuitem label {
+    color: #FFFFFF;
+}
+menuitem:hover {
+    background-color: #0369A1;
+    color: #FFFFFF;
+}
+textview, textview text {
+    background-color: #0B1220;
+    background-image: none;
+    color: #F8FAFC;
+    caret-color: #38BDF8;
     font-family: "Ubuntu", "Sans", sans-serif;
     font-size: 10.5pt;
 }
 .mono-view, .mono-view text {
     font-family: "Ubuntu Mono", "Monospace", monospace;
-    font-size: 9.5pt;
+    font-size: 9.8pt;
 }
-.status-strip {
-    background-color: #081523;
-    color: #69F0AE;
-    padding: 3px 8px;
-    font-family: "Ubuntu Mono", monospace;
-    font-size: 9pt;
-}
-.driver-warn-box {
-    background-color: #2B1B08;
-    color: #FFE082;
-    border: 2px solid #FFB300;
+.chat-frame {
+    border: 1.5px solid #3B5278;
     border-radius: 6px;
-    padding: 6px 10px;
 }
-button {
-    padding: 2px 7px;
-    font-size: 9.5pt;
+.input-frame {
+    border: 2px solid #5B78A3;
+    border-radius: 6px;
+}
+scrolledwindow {
+    border: none;
+}
+progressbar trough {
+    background-color: #1E293B;
+    background-image: none;
+    border: 1px solid #4A6894;
+    border-radius: 4px;
+    min-height: 12px;
+}
+progressbar progress {
+    background-color: #0284C7;
+    background-image: none;
+    border-radius: 3px;
+    min-height: 12px;
 }
 progressbar text {
-    font-size: 8.5pt;
+    color: #FFFFFF;
+    font-size: 9pt;
+    font-weight: 700;
     font-family: "Ubuntu Mono", monospace;
+}
+scrollbar trough {
+    background-color: #0B1220;
+}
+scrollbar slider {
+    background-color: #4A658A;
+    border-radius: 4px;
+    min-width: 8px;
+    min-height: 24px;
+}
+scrollbar slider:hover {
+    background-color: #7DD3FC;
+}
+.status-strip {
+    background-color: #061410;
+    background-image: none;
+    color: #6EE7B7;
+    padding: 5px 10px;
+    border-top: 1.5px solid #1E5A3E;
+}
+.status-strip label {
+    color: #6EE7B7;
+    font-family: "Ubuntu Mono", monospace;
+    font-size: 9.5pt;
+    font-weight: 700;
+}
+.driver-warn-box {
+    background-color: #2A1B05;
+    background-image: none;
+    color: #FEF08A;
+    border: 2px solid #F59E0B;
+    border-radius: 6px;
+    padding: 8px 12px;
+}
+.driver-warn-box label {
+    color: #FEF08A;
+    font-weight: 600;
+}
+)CSS";
+
+static const char* kStudioLightCss = R"CSS(
+* {
+    text-shadow: none;
+    -gtk-icon-shadow: none;
+}
+window, box, grid, paned, scrolledwindow, viewport, notebook, notebook > stack {
+    background-color: #ECEFF4;
+    background-image: none;
+    color: #0A0F1A;
+}
+label {
+    color: #0A0F1A;
+    background-color: transparent;
+    font-size: 10pt;
+}
+.header-strip {
+    background-color: #D8E2EE;
+    background-image: none;
+    color: #0A0F1A;
+    padding: 5px 8px;
+    border-bottom: 2px solid #0369A1;
+}
+.header-strip label {
+    color: #0A0F1A;
+    font-weight: 600;
+}
+.mode-strip {
+    background-color: #E2E9F2;
+    background-image: none;
+    color: #0A0F1A;
+    padding: 4px 8px;
+    border-bottom: 1px solid #94A3B8;
+}
+.mode-strip label {
+    color: #0A0F1A;
+    font-weight: 600;
+}
+.telemetry-strip {
+    background-color: #E6ECF4;
+    background-image: none;
+    color: #0A0F1A;
+    padding: 5px 8px;
+    border-bottom: 1px solid #94A3B8;
+    font-family: "Ubuntu Mono", "Monospace", monospace;
+    font-size: 9.5pt;
+}
+.telemetry-chip {
+    background-color: #FFFFFF;
+    background-image: none;
+    border: 1.5px solid #64748B;
+    border-radius: 6px;
+    padding: 4px 8px;
+}
+.telemetry-chip label {
+    color: #0A0F1A;
+    font-family: "Ubuntu Mono", "Monospace", monospace;
+    font-size: 9.5pt;
+    font-weight: 600;
+}
+notebook > header {
+    background-color: #D8E0EA;
+    background-image: none;
+    border-bottom: 2px solid #64748B;
+}
+notebook > header tabs tab {
+    background-color: #E2E8F0;
+    background-image: none;
+    color: #1E293B;
+    border: 1px solid #64748B;
+    border-bottom: none;
+    border-radius: 6px 6px 0 0;
+    padding: 6px 14px;
+    margin: 2px 2px 0 2px;
+}
+notebook > header tabs tab label {
+    color: #1E293B;
+    font-weight: 600;
+}
+notebook > header tabs tab:checked {
+    background-color: #FFFFFF;
+    border-color: #0369A1;
+    border-bottom: 3px solid #0369A1;
+}
+notebook > header tabs tab:checked label {
+    color: #0A0F1A;
+    font-weight: 700;
+}
+frame {
+    background-color: transparent;
+}
+frame > border {
+    background-color: #FFFFFF;
+    background-image: none;
+    border: 1.5px solid #64748B;
+    border-radius: 6px;
+    padding: 4px;
+}
+frame > label {
+    color: #0B4F8A;
+    background-color: #ECEFF4;
+    font-weight: 700;
+    font-size: 10.5pt;
+    padding: 0 6px;
+}
+entry, spinbutton, spinbutton entry {
+    background-color: #FFFFFF;
+    background-image: none;
+    color: #0A0F1A;
+    caret-color: #0369A1;
+    border: 1.5px solid #475569;
+    border-radius: 5px;
+    padding: 4px 7px;
+    font-size: 10pt;
+}
+entry:focus, spinbutton:focus, spinbutton entry:focus {
+    border-color: #0369A1;
+    box-shadow: 0 0 0 1px #0369A1;
+}
+entry selection, textview text selection {
+    background-color: #0369A1;
+    color: #FFFFFF;
+}
+spinbutton button {
+    background-color: #E2E8F0;
+    background-image: none;
+    color: #0A0F1A;
+    border: 1px solid #475569;
+    padding: 2px 6px;
+}
+spinbutton button:hover {
+    background-color: #CBD5E1;
+}
+button, combobox button {
+    background-color: #FFFFFF;
+    background-image: none;
+    color: #0A0F1A;
+    border: 1.5px solid #475569;
+    border-radius: 5px;
+    padding: 4px 10px;
+    font-size: 9.5pt;
+    font-weight: 600;
+}
+button label, combobox button label, combobox cellview {
+    color: #0A0F1A;
+}
+button:hover, combobox button:hover {
+    background-color: #E2E8F0;
+    border-color: #0369A1;
+}
+button:disabled {
+    background-color: #E2E8F0;
+    border-color: #94A3B8;
+    color: #64748B;
+}
+button:disabled label {
+    color: #64748B;
+}
+button.primary-btn {
+    background-color: #0369A1;
+    border-color: #075985;
+    color: #FFFFFF;
+    font-weight: 700;
+}
+button.primary-btn label {
+    color: #FFFFFF;
+}
+button.primary-btn:hover {
+    background-color: #0284C7;
+}
+button.danger-btn {
+    background-color: #B91C1C;
+    border-color: #7F1D1D;
+    color: #FFFFFF;
+    font-weight: 700;
+}
+button.danger-btn label {
+    color: #FFFFFF;
+}
+button.danger-btn:hover {
+    background-color: #DC2626;
+}
+checkbutton {
+    color: #0A0F1A;
+    padding: 2px 4px;
+}
+checkbutton label {
+    color: #0A0F1A;
+    font-weight: 500;
+}
+checkbutton check {
+    background-color: #FFFFFF;
+    background-image: none;
+    border: 2px solid #334155;
+    border-radius: 3px;
+    min-width: 15px;
+    min-height: 15px;
+}
+checkbutton check:checked {
+    background-color: #0369A1;
+    border-color: #0369A1;
+    color: #FFFFFF;
+}
+menu, popover {
+    background-color: #FFFFFF;
+    background-image: none;
+    color: #0A0F1A;
+    border: 1.5px solid #475569;
+}
+menuitem {
+    background-color: #FFFFFF;
+    background-image: none;
+    color: #0A0F1A;
+    padding: 5px 10px;
+}
+menuitem label {
+    color: #0A0F1A;
+}
+menuitem:hover {
+    background-color: #0369A1;
+    color: #FFFFFF;
+}
+menuitem:hover label {
+    color: #FFFFFF;
+}
+textview, textview text {
+    background-color: #FFFFFF;
+    background-image: none;
+    color: #0A0F1A;
+    caret-color: #0369A1;
+    font-family: "Ubuntu", "Sans", sans-serif;
+    font-size: 10.5pt;
+}
+.mono-view, .mono-view text {
+    font-family: "Ubuntu Mono", "Monospace", monospace;
+    font-size: 9.8pt;
+}
+.chat-frame {
+    border: 1.5px solid #64748B;
+    border-radius: 6px;
+}
+.input-frame {
+    border: 2px solid #334155;
+    border-radius: 6px;
+}
+scrolledwindow {
+    border: none;
+}
+progressbar trough {
+    background-color: #CBD5E1;
+    background-image: none;
+    border: 1px solid #475569;
+    border-radius: 4px;
+    min-height: 12px;
+}
+progressbar progress {
+    background-color: #0284C7;
+    background-image: none;
+    border-radius: 3px;
+    min-height: 12px;
+}
+progressbar text {
+    color: #0A0F1A;
+    font-size: 9.5pt;
+    font-weight: 700;
+    font-family: "Ubuntu Mono", monospace;
+}
+scrollbar trough {
+    background-color: #E2E8F0;
+}
+scrollbar slider {
+    background-color: #64748B;
+    border-radius: 4px;
+    min-width: 8px;
+    min-height: 24px;
+}
+.status-strip {
+    background-color: #DCFCE7;
+    background-image: none;
+    color: #064E23;
+    padding: 5px 10px;
+    border-top: 1.5px solid #15803D;
+}
+.status-strip label {
+    color: #064E23;
+    font-family: "Ubuntu Mono", monospace;
+    font-size: 9.5pt;
+    font-weight: 700;
+}
+.driver-warn-box {
+    background-color: #FEF3C7;
+    background-image: none;
+    color: #78350F;
+    border: 2px solid #B45309;
+    border-radius: 6px;
+    padding: 8px 12px;
+}
+.driver-warn-box label {
+    color: #78350F;
+    font-weight: 600;
 }
 )CSS";
 
@@ -596,7 +1126,9 @@ struct AppState {
     GuiConfig cfg;
     AdvancedSettings adv;
 
+    GtkCssProvider* css_provider = nullptr;
     GtkWidget* window           = nullptr;
+    GtkWidget* notebook         = nullptr;
     GtkWidget* main_paned       = nullptr;
     GtkWidget* effort_combo     = nullptr;
     GtkWidget* show_think_check = nullptr;
@@ -651,6 +1183,8 @@ struct AppState {
     std::string resolved_ctl;
     bool pinned                 = false;
     bool dark_theme             = true;
+    int initial_tab             = 0;
+    bool applying_adv           = false;
     std::atomic<bool> generating{false};
     std::atomic<bool> cancel_gen{false};
     std::atomic<bool> switching{false};
@@ -1339,6 +1873,20 @@ static void run_ui(std::function<void()> fn) {
         heap_fn);
 }
 
+static const char* col_think() { return g_app.dark_theme ? "#CBD5E1" : "#334155"; }
+static const char* col_ok()    { return g_app.dark_theme ? "#4ADE80" : "#065F2A"; }
+static const char* col_info()  { return g_app.dark_theme ? "#38BDF8" : "#035388"; }
+static const char* col_warn()  { return g_app.dark_theme ? "#FDE047" : "#9A3412"; }
+static const char* col_err()   { return g_app.dark_theme ? "#FF7B7B" : "#B91C1C"; }
+
+static void apply_theme_css() {
+    if (!g_app.css_provider) return;
+    gtk_css_provider_load_from_data(
+        g_app.css_provider,
+        g_app.dark_theme ? kStudioDarkCss : kStudioLightCss,
+        -1, nullptr);
+}
+
 static void append_chat_markup(const std::string& markup) {
     if (!g_app.chat_buf) return;
     GtkTextIter end;
@@ -1429,6 +1977,7 @@ static AdvancedSettings read_adv_from_ui() {
 }
 
 static void update_vram_fit_ui(GtkWidget* = nullptr, gpointer = nullptr) {
+    if (g_app.applying_adv) return;
     if (!g_app.adv_w.vram_bar || !g_app.adv_w.vram_lbl) return;
     AdvancedSettings a = read_adv_from_ui();
     g_app.adv = a;
@@ -1523,9 +2072,9 @@ static void stream_chat_worker(std::string prompt, int effort_idx, bool show_thi
         bool first = !in_think;
         in_think = true;
         run_ui([rc, first]() {
-            if (first) append_chat_markup("\n<span foreground=\"#78909C\" size=\"small\"><i>[Thinking] </i></span>");
+            if (first) append_chat_markup(std::string("\n<span foreground=\"") + col_think() + "\" size=\"small\"><i>[Thinking] </i></span>");
             char* esc = g_markup_escape_text(rc.c_str(), -1);
-            append_chat_markup(std::string("<span foreground=\"#78909C\" size=\"small\"><i>") + esc + "</i></span>");
+            append_chat_markup(std::string("<span foreground=\"") + col_think() + "\" size=\"small\"><i>" + esc + "</i></span>");
             g_free(esc);
         });
     };
@@ -1540,9 +2089,9 @@ static void stream_chat_worker(std::string prompt, int effort_idx, bool show_thi
         }
         run_ui([c, close_th, sc]() {
             if (close_th) {
-                append_chat_markup("<span foreground=\"#78909C\" size=\"small\"><i> [/Thinking]</i></span>\n");
+                append_chat_markup(std::string("<span foreground=\"") + col_think() + "\" size=\"small\"><i> [/Thinking]</i></span>\n");
             } else if (sc > 0) {
-                append_chat_markup("<span foreground=\"#78909C\" size=\"small\"><i>[🧠 Reasoned silently: " +
+                append_chat_markup(std::string("<span foreground=\"") + col_think() + "\" size=\"small\"><i>[🧠 Reasoned silently: " +
                                    std::to_string(sc) + " chars]</i></span>\n");
             }
             append_chat_plain(c);
@@ -1557,7 +2106,7 @@ static void stream_chat_worker(std::string prompt, int effort_idx, bool show_thi
 
     if (in_think) {
         run_ui([]() {
-            append_chat_markup("<span foreground=\"#78909C\" size=\"small\"><i> [/Thinking]</i></span>\n");
+            append_chat_markup(std::string("<span foreground=\"") + col_think() + "\" size=\"small\"><i> [/Thinking]</i></span>\n");
         });
     }
 
@@ -1565,7 +2114,7 @@ static void stream_chat_worker(std::string prompt, int effort_idx, bool show_thi
         std::string err = res.error_msg.empty() ? "[Inference request failed]" : res.error_msg;
         run_ui([err]() {
             char* esc = g_markup_escape_text(err.c_str(), -1);
-            append_chat_markup(std::string("\n<span foreground=\"#EF5350\">") + esc + "</span>\n\n");
+            append_chat_markup(std::string("\n<span foreground=\"") + col_err() + "\"><b>" + esc + "</b></span>\n\n");
             g_free(esc);
             gtk_widget_set_sensitive(g_app.send_btn, 1);
             gtk_widget_set_sensitive(g_app.stop_btn, 0);
@@ -1590,15 +2139,15 @@ static void stream_chat_worker(std::string prompt, int effort_idx, bool show_thi
 
     run_ui([res]() {
         if (res.tg_tps > 0.0) {
-            char tag[256];
+            char tag[320];
             if (res.dspark_acc > 0.0) {
                 std::snprintf(tag, sizeof(tag),
-                              "\n<span foreground=\"#4CAF50\" size=\"small\">[⚡ Decode: %.1f tok/s | PP: %.0f tok/s | DSpark: %.0f%% (%.1f t/rd) | Think: %lld tok]</span>\n\n",
-                              res.tg_tps, res.pp_tps, res.dspark_acc * 100.0, res.dspark_tok_per_rd, res.reasoning_tokens);
+                              "\n<span foreground=\"%s\" size=\"small\"><b>[⚡ Decode: %.1f tok/s | PP: %.0f tok/s | DSpark: %.0f%% (%.1f t/rd) | Think: %lld tok]</b></span>\n\n",
+                              col_ok(), res.tg_tps, res.pp_tps, res.dspark_acc * 100.0, res.dspark_tok_per_rd, res.reasoning_tokens);
             } else {
                 std::snprintf(tag, sizeof(tag),
-                              "\n<span foreground=\"#4CAF50\" size=\"small\">[⚡ Decode: %.1f tok/s | PP: %.0f tok/s | Think: %lld tok]</span>\n\n",
-                              res.tg_tps, res.pp_tps, res.reasoning_tokens);
+                              "\n<span foreground=\"%s\" size=\"small\"><b>[⚡ Decode: %.1f tok/s | PP: %.0f tok/s | Think: %lld tok]</b></span>\n\n",
+                              col_ok(), res.tg_tps, res.pp_tps, res.reasoning_tokens);
             }
             append_chat_markup(tag);
         } else {
@@ -1744,7 +2293,7 @@ static void render_bus_into(BusPaneWidgets& w) {
         char* ets = g_markup_escape_text(m.ts.c_str(), -1);
         char* eb = g_markup_escape_text(m.body.substr(0, 1800).c_str(), -1);
         markup += "<b>[#" + std::to_string(m.seq) + " " + (ef ? ef : "") + " → " + (et ? et : "") +
-                  "]</b> <span foreground=\"#78909C\" size=\"small\">" + (ets ? ets : "") + "</span>\n" +
+                  "]</b> <span foreground=\"" + std::string(col_think()) + "\" size=\"small\">" + (ets ? ets : "") + "</span>\n" +
                   (eb ? eb : "") + "\n────────────────────────\n";
         if (ef) g_free(ef);
         if (et) g_free(et);
@@ -1937,7 +2486,7 @@ static void launch_ctl_async(const std::vector<std::string>& args, const std::st
     g_app.switching.store(true);
     gtk_widget_set_sensitive(g_app.apply_mode_btn, 0);
     gtk_widget_set_sensitive(g_app.stop_srv_btn, 0);
-    append_chat_markup("<span foreground=\"#29B6F6\"><i>[⏳ " + desc + "...]</i></span>\n");
+    append_chat_markup(std::string("<span foreground=\"") + col_info() + "\"><i>[⏳ " + desc + "...]</i></span>\n");
     std::string ctl = g_app.resolved_ctl;
     std::string host = g_app.cfg.host;
     int port = g_app.cfg.port;
@@ -1947,11 +2496,11 @@ static void launch_ctl_async(const std::vector<std::string>& args, const std::st
         int rc = run_ctl_command(ctl, full);
         if (rc != 0) {
             run_ui([rc]() {
-                append_chat_markup("<span foreground=\"#EF5350\">[❌ Server control exited code " + std::to_string(rc) + "]</span>\n\n");
+                append_chat_markup(std::string("<span foreground=\"") + col_err() + "\"><b>[❌ Server control exited code " + std::to_string(rc) + "]</b></span>\n\n");
             });
         } else if (!wait_ready) {
             run_ui([]() {
-                append_chat_markup("<span foreground=\"#4CAF50\"><i>[⏹ Inkling-2 server stopped — VRAM freed.]</i></span>\n\n");
+                append_chat_markup(std::string("<span foreground=\"") + col_ok() + "\"><b>[⏹ Inkling-2 server stopped — VRAM freed.]</b></span>\n\n");
             });
         } else {
             HealthInfo ok_hi;
@@ -1962,10 +2511,10 @@ static void launch_ctl_async(const std::vector<std::string>& args, const std::st
             }
             run_ui([ok_hi]() {
                 if (ok_hi.ready) {
-                    append_chat_markup("<span foreground=\"#4CAF50\"><b>[✅ Server Ready: " + ok_hi.model +
+                    append_chat_markup(std::string("<span foreground=\"") + col_ok() + "\"><b>[✅ Server Ready: " + ok_hi.model +
                                        " (" + std::to_string(ok_hi.max_context / 1024) + "K)]</b></span>\n\n");
                 } else {
-                    append_chat_markup("<span foreground=\"#FFB300\">[⚠️ Server started; still loading or check /tmp/sfnx-inkling-*.log]</span>\n\n");
+                    append_chat_markup(std::string("<span foreground=\"") + col_warn() + "\"><b>[⚠️ Server started; still loading or check /tmp/sfnx-inkling-*.log]</b></span>\n\n");
                 }
             });
         }
@@ -2013,8 +2562,8 @@ static void on_save_custom_profile(GtkWidget*, gpointer) {
     std::string js = serialize_custom_profile_json(a);
     std::ofstream out(custom_profile_path(), std::ios::trunc);
     out << js;
-    append_chat_markup("<span foreground=\"#4CAF50\"><i>[💾 Saved custom profile to " +
-                       custom_profile_path() + "]</i></span>\n\n");
+    append_chat_markup(std::string("<span foreground=\"") + col_ok() + "\"><b>[💾 Saved custom profile to " +
+                       custom_profile_path() + "]</b></span>\n\n");
 }
 
 static void on_apply_custom_profile(GtkWidget*, gpointer) {
@@ -2022,9 +2571,10 @@ static void on_apply_custom_profile(GtkWidget*, gpointer) {
     launch_ctl_async({"--apply-custom", custom_profile_path()}, "Applying Custom Profile & Restarting Server", true);
 }
 
-static void apply_adv_to_ui(const AdvancedSettings& a) {
+static void apply_adv_to_ui(AdvancedSettings a) {
     const auto& w = g_app.adv_w;
     if (!w.model_entry) return;
+    g_app.applying_adv = true;
     gtk_entry_set_text(reinterpret_cast<GtkEntry*>(w.model_entry), a.model_path.c_str());
     gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(w.dspark_check), a.dspark_enabled ? 1 : 0);
     gtk_entry_set_text(reinterpret_cast<GtkEntry*>(w.dspark_entry), a.dspark_path.c_str());
@@ -2069,13 +2619,14 @@ static void apply_adv_to_ui(const AdvancedSettings& a) {
     gtk_entry_set_text(reinterpret_cast<GtkEntry*>(w.host_entry), a.host.c_str());
     gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.port_spin), a.port);
     gtk_entry_set_text(reinterpret_cast<GtkEntry*>(w.apikey_entry), a.api_key.c_str());
+    g_app.applying_adv = false;
     update_vram_fit_ui();
 }
 
 static void on_reset_defaults(GtkWidget*, gpointer) {
     g_app.adv = AdvancedSettings{};
     apply_adv_to_ui(g_app.adv);
-    append_chat_markup("<span foreground=\"#29B6F6\"><i>[↺ Reset Advanced Settings to defaults]</i></span>\n\n");
+    append_chat_markup(std::string("<span foreground=\"") + col_info() + "\"><b>[↺ Reset Advanced Settings to defaults]</b></span>\n\n");
 }
 
 // -----------------------------------------------------------------------------
@@ -2150,7 +2701,7 @@ static void on_sys_preset(GtkWidget*, gpointer prompt_cstr) {
 static void on_save_sys(GtkWidget*, gpointer) {
     std::string txt = get_buf_trimmed(g_app.sys_buf);
     save_system_prompt(txt.empty() ? std::string(kDefaultSysPrompt) : txt);
-    append_chat_markup("<span foreground=\"#4CAF50\"><i>[💾 Saved system prompt]</i></span>\n\n");
+    append_chat_markup(std::string("<span foreground=\"") + col_ok() + "\"><b>[💾 Saved system prompt]</b></span>\n\n");
 }
 
 static void on_pin_clicked(GtkWidget*, gpointer) {
@@ -2167,6 +2718,7 @@ static void on_pin_clicked(GtkWidget*, gpointer) {
 
 static void on_theme_clicked(GtkWidget*, gpointer) {
     g_app.dark_theme = !g_app.dark_theme;
+    apply_theme_css();
     auto apply_t = [&](GtkWidget* win) {
         if (!win) return;
         void* ctx = gtk_widget_get_style_context(win);
@@ -2550,6 +3102,7 @@ static GtkWidget* build_advanced_settings_tab() {
     GtkWidget* save_btn  = gtk_button_new_with_label("💾 Save Custom Profile");
     GtkWidget* apply_btn = gtk_button_new_with_label("⚡ Apply & Restart Server");
     GtkWidget* reset_btn = gtk_button_new_with_label("↺ Reset Defaults");
+    gtk_style_context_add_class(gtk_widget_get_style_context(apply_btn), "primary-btn");
     g_signal_connect_data(save_btn, "clicked", reinterpret_cast<void*>(on_save_custom_profile), nullptr, nullptr, 0);
     g_signal_connect_data(apply_btn, "clicked", reinterpret_cast<void*>(on_apply_custom_profile), nullptr, nullptr, 0);
     g_signal_connect_data(reset_btn, "clicked", reinterpret_cast<void*>(on_reset_defaults), nullptr, nullptr, 0);
@@ -2659,6 +3212,8 @@ static void print_usage(const char* argv0) {
         "  --ctl PATH        Path to serve/inkling_ctl.sh\n"
         "  --bus-file PATH   Override z420_agent_bus/bus.jsonl path\n"
         "  --pin             Pin window always-on-top at startup\n"
+        "  --light           Start in high-contrast Light mode (default: Dark)\n"
+        "  --tab N           Initial tab index (0=Chat, 1=Advanced, 2=System, 3=Guide)\n"
         "  --self-test       Run offline self-tests\n"
         "  --self-test-live  Run live /health self-test against --host:--port\n",
         argv0);
@@ -2694,6 +3249,10 @@ int main(int argc, char** argv) {
             g_app.cfg.ctl_script = argv[++i];
         } else if (std::strcmp(argv[i], "--bus-file") == 0 && i + 1 < argc) {
             g_app.cfg.bus_file = argv[++i];
+        } else if (std::strcmp(argv[i], "--light") == 0) {
+            g_app.dark_theme = false;
+        } else if (std::strcmp(argv[i], "--tab") == 0 && i + 1 < argc) {
+            g_app.initial_tab = std::atoi(argv[++i]);
         }
     }
     if (do_self_test) return run_self_test(false);
@@ -2715,22 +3274,23 @@ int main(int argc, char** argv) {
     g_set_application_name("Inkling 2 Pascal Studio");
     gtk_init(&argc, &argv);
 
-    GtkCssProvider* provider = gtk_css_provider_new();
-    gtk_css_provider_load_from_data(provider, kStudioCss, -1, nullptr);
+    g_app.css_provider = gtk_css_provider_new();
+    apply_theme_css();
     gtk_style_context_add_provider_for_screen(
-        gdk_screen_get_default(), reinterpret_cast<GtkStyleProvider*>(provider),
-        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+        gdk_screen_get_default(), reinterpret_cast<GtkStyleProvider*>(g_app.css_provider),
+        GTK_STYLE_PROVIDER_PRIORITY_USER);
 
     g_app.pinned = g_app.cfg.start_pinned;
     g_app.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(g_app.window), g_app.cfg.title.c_str());
-    gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(g_app.window), 880, 790);
+    gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(g_app.window), 920, 820);
     gtk_window_set_role(reinterpret_cast<GtkWindow*>(g_app.window), "inkling-studio");
     if (g_app.pinned) {
         gtk_window_set_keep_above(reinterpret_cast<GtkWindow*>(g_app.window), 1);
         gtk_window_stick(reinterpret_cast<GtkWindow*>(g_app.window));
     }
-    gtk_style_context_add_class(gtk_widget_get_style_context(g_app.window), "studio-dark");
+    gtk_style_context_add_class(gtk_widget_get_style_context(g_app.window),
+                                g_app.dark_theme ? "studio-dark" : "studio-light");
     g_signal_connect_data(g_app.window, "destroy", reinterpret_cast<void*>(gtk_main_quit), nullptr, nullptr, 0);
 
     GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -2743,7 +3303,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < kNumEfforts; ++i) {
         gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(g_app.effort_combo), kEfforts[i].key, kEfforts[i].label);
     }
-    gtk_combo_box_set_active(reinterpret_cast<GtkComboBox*>(g_app.effort_combo), 4); // high (0.9)
+    gtk_combo_box_set_active(reinterpret_cast<GtkComboBox*>(g_app.effort_combo), 3); // medium (0.7)
     g_app.show_think_check = gtk_check_button_new_with_label("🧠 Show Think");
     gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(g_app.show_think_check), 1);
     g_app.sidecar_btn = gtk_button_new_with_label("📡 Sidecar");
@@ -2752,7 +3312,7 @@ int main(int argc, char** argv) {
     g_signal_connect_data(g_app.popout_btn, "clicked", reinterpret_cast<void*>(on_popout_clicked), nullptr, nullptr, 0);
     g_app.pin_btn = gtk_button_new_with_label(g_app.pinned ? "📌 Pinned" : "📌 Pin");
     g_signal_connect_data(g_app.pin_btn, "clicked", reinterpret_cast<void*>(on_pin_clicked), nullptr, nullptr, 0);
-    g_app.theme_btn = gtk_button_new_with_label("☀️ Light");
+    g_app.theme_btn = gtk_button_new_with_label(g_app.dark_theme ? "☀️ Light" : "🌙 Dark");
     g_signal_connect_data(g_app.theme_btn, "clicked", reinterpret_cast<void*>(on_theme_clicked), nullptr, nullptr, 0);
 
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(top), g_app.effort_combo, 0, 0, 0);
@@ -2773,6 +3333,8 @@ int main(int argc, char** argv) {
     gtk_combo_box_set_active(reinterpret_cast<GtkComboBox*>(g_app.mode_combo), 0);
     g_app.apply_mode_btn = gtk_button_new_with_label("⚡ Apply");
     g_app.stop_srv_btn   = gtk_button_new_with_label("⏹ Stop Server");
+    gtk_style_context_add_class(gtk_widget_get_style_context(g_app.apply_mode_btn), "primary-btn");
+    gtk_style_context_add_class(gtk_widget_get_style_context(g_app.stop_srv_btn), "danger-btn");
     g_signal_connect_data(g_app.apply_mode_btn, "clicked", reinterpret_cast<void*>(on_apply_mode), nullptr, nullptr, 0);
     g_signal_connect_data(g_app.stop_srv_btn, "clicked", reinterpret_cast<void*>(on_stop_server), nullptr, nullptr, 0);
     g_app.resolved_ctl = resolve_ctl_script(g_app.cfg);
@@ -2824,6 +3386,7 @@ int main(int argc, char** argv) {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root), g_app.main_paned, 1, 1, 0);
 
     GtkWidget* nb = gtk_notebook_new();
+    g_app.notebook = nb;
     gtk_widget_set_size_request(nb, 640, -1);
     gtk_paned_pack1(reinterpret_cast<GtkPaned*>(g_app.main_paned), nb, 1, 0);
     gtk_paned_pack2(reinterpret_cast<GtkPaned*>(g_app.main_paned), build_bus_box(g_app.sidecar, false), 1, 0);
@@ -2848,6 +3411,7 @@ int main(int argc, char** argv) {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(chat_tab), chips, 0, 1, 0);
 
     GtkWidget* chat_sc = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_style_context_add_class(gtk_widget_get_style_context(chat_sc), "chat-frame");
     gtk_scrolled_window_set_policy(reinterpret_cast<GtkScrolledWindow*>(chat_sc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     g_app.chat_view = gtk_text_view_new();
     gtk_text_view_set_editable(reinterpret_cast<GtkTextView*>(g_app.chat_view), 0);
@@ -2863,6 +3427,7 @@ int main(int argc, char** argv) {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(chat_tab), chat_sc, 1, 1, 0);
 
     GtkWidget* in_sc = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_style_context_add_class(gtk_widget_get_style_context(in_sc), "input-frame");
     gtk_scrolled_window_set_policy(reinterpret_cast<GtkScrolledWindow*>(in_sc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_widget_set_size_request(in_sc, -1, 68);
     g_app.input_view = gtk_text_view_new();
@@ -2875,6 +3440,8 @@ int main(int argc, char** argv) {
     GtkWidget* brow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     g_app.send_btn = gtk_button_new_with_label("🚀 Send");
     g_app.stop_btn = gtk_button_new_with_label("⏹ Stop");
+    gtk_style_context_add_class(gtk_widget_get_style_context(g_app.send_btn), "primary-btn");
+    gtk_style_context_add_class(gtk_widget_get_style_context(g_app.stop_btn), "danger-btn");
     GtkWidget* copy_btn  = gtk_button_new_with_label("📋 Copy");
     GtkWidget* clear_btn = gtk_button_new_with_label("🧹 Clear");
     gtk_widget_set_sensitive(g_app.stop_btn, 0);
@@ -2983,6 +3550,9 @@ int main(int argc, char** argv) {
 
     gtk_widget_show_all(g_app.window);
     if (g_app.sidecar.root_box) gtk_widget_hide(g_app.sidecar.root_box);
+    if (g_app.initial_tab > 0 && g_app.initial_tab < 4 && g_app.notebook) {
+        gtk_notebook_set_current_page(reinterpret_cast<GtkNotebook*>(g_app.notebook), g_app.initial_tab);
+    }
     gtk_widget_grab_focus(g_app.input_view);
 
     refresh_driver_check_ui();

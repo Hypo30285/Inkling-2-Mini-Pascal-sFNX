@@ -6,39 +6,39 @@
   <title>⚡ Inkling 2 Pascal Studio — GP104 / GP102 sFNX + DSpark</title>
   <style>
     :root {
-      --bg: #0f1623;
-      --bg-panel: #161f30;
-      --bg-card: #1c283d;
-      --bg-input: #101827;
-      --border: #2a3a57;
-      --text: #e6edf7;
-      --muted: #8fa3bf;
-      --accent: #00b0ff;
-      --accent-2: #00e676;
-      --warn: #ffb300;
-      --err: #ff5252;
-      --think-bg: #141d2c;
-      --think-fg: #90a4ae;
-      --user-bg: #143252;
-      --asst-bg: #182336;
+      --bg: #0b1220;
+      --bg-panel: #111b2e;
+      --bg-card: #162238;
+      --bg-input: #070d17;
+      --border: #4a658a;
+      --text: #f8fafc;
+      --muted: #cbd5e1;
+      --accent: #38bdf8;
+      --accent-2: #4ade80;
+      --warn: #fde047;
+      --err: #ff7b7b;
+      --think-bg: #121c2f;
+      --think-fg: #cbd5e1;
+      --user-bg: #14365c;
+      --asst-bg: #152136;
       --mono: "Ubuntu Mono", "JetBrains Mono", "Consolas", monospace;
       --sans: "Inter", "Ubuntu", "Segoe UI", system-ui, sans-serif;
     }
     body.light {
-      --bg: #edf4fc;
+      --bg: #eceff4;
       --bg-panel: #ffffff;
-      --bg-card: #f5f9ff;
+      --bg-card: #ffffff;
       --bg-input: #ffffff;
-      --border: #c5d6ea;
-      --text: #0f1c2e;
-      --muted: #4b617a;
-      --accent: #0277bd;
-      --accent-2: #2e7d32;
-      --warn: #e65100;
-      --err: #c62828;
-      --think-bg: #eef4fa;
-      --think-fg: #546e7a;
-      --user-bg: #dceeff;
+      --border: #475569;
+      --text: #0a0f1a;
+      --muted: #334155;
+      --accent: #0369a1;
+      --accent-2: #065f2a;
+      --warn: #9a3412;
+      --err: #b91c1c;
+      --think-bg: #e2e8f0;
+      --think-fg: #1e293b;
+      --user-bg: #dbeafe;
       --asst-bg: #ffffff;
     }
     * { box-sizing: border-box; }
@@ -60,19 +60,20 @@
     .pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(0,176,255,0.18); color: #80d8ff; border: 1px solid rgba(0,176,255,0.35); }
 
     select, input, button, textarea { font-family: inherit; color: var(--text); }
+    option { background: var(--bg-input); color: var(--text); }
     .ctrl-select, .ctrl-input {
-      background: var(--bg-input); border: 1px solid var(--border);
-      border-radius: 6px; padding: 4px 8px; font-size: 12.5px;
+      background: var(--bg-input); border: 1.5px solid var(--border);
+      border-radius: 6px; padding: 5px 8px; font-size: 13px; color: var(--text);
     }
-    .topbar .ctrl-select { background: #142b47; color: #e8f6ff; border-color: #24507d; }
+    .topbar .ctrl-select { background: #142b47; color: #ffffff; border-color: #4b77a8; }
     .btn {
-      background: var(--bg-card); border: 1px solid var(--border); border-radius: 6px;
-      padding: 5px 10px; font-size: 12.5px; cursor: pointer; transition: 0.12s;
+      background: var(--bg-card); border: 1.5px solid var(--border); border-radius: 6px;
+      padding: 5px 10px; font-size: 13px; font-weight: 600; cursor: pointer; transition: 0.12s;
     }
     .btn:hover { border-color: var(--accent); }
-    .btn.primary { background: var(--accent); color: #051320; border-color: var(--accent); font-weight: 600; }
-    .btn.danger { background: rgba(255,82,82,0.15); border-color: var(--err); color: var(--err); }
-    .topbar .btn { background: #142b47; color: #e8f6ff; border-color: #24507d; }
+    .btn.primary { background: #0369a1; color: #ffffff; border-color: #38bdf8; font-weight: 700; }
+    .btn.danger { background: #991b1b; border-color: #f87171; color: #ffffff; font-weight: 700; }
+    .topbar .btn { background: #142b47; color: #ffffff; border-color: #4b77a8; }
     .topbar label { font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 
     /* Mode Bar */

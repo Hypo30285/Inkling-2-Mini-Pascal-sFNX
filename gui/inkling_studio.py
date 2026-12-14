@@ -1205,18 +1205,57 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
             self._apply_theme()
 
         def _apply_theme(self) -> None:
-            bg = "#141c2b" if self.dark_theme else "#edf4fc"
-            fg = "#e6edf7" if self.dark_theme else "#0f1c2e"
-            inp = "#1c2638" if self.dark_theme else "#ffffff"
+            dark = self.dark_theme
+            bg = "#0E1525" if dark else "#ECEFF4"
+            card = "#152034" if dark else "#FFFFFF"
+            fg = "#F8FAFC" if dark else "#0A0F1A"
+            inp = "#070D17" if dark else "#FFFFFF"
+            btn_bg = "#1F304B" if dark else "#FFFFFF"
+            btn_hov = "#2B4266" if dark else "#E2E8F0"
+            tab_bg = "#152035" if dark else "#D8E0EA"
+            tab_sel = "#1E3A5F" if dark else "#FFFFFF"
+            accent = "#7DD3FC" if dark else "#0B4F8A"
+            border = "#5B78A3" if dark else "#475569"
+
             self.root.configure(bg=bg)
-            self.style.configure(".", background=bg, foreground=fg)
+            self.root.option_add("*TCombobox*Listbox*Background", inp)
+            self.root.option_add("*TCombobox*Listbox*Foreground", fg)
+            self.root.option_add("*TCombobox*Listbox*selectBackground", "#0369A1")
+            self.root.option_add("*TCombobox*Listbox*selectForeground", "#FFFFFF")
+
+            self.style.configure(".", background=bg, foreground=fg, bordercolor=border,
+                                 darkcolor=border, lightcolor=border, troughcolor="#1E293B" if dark else "#334155")
             self.style.configure("TFrame", background=bg)
-            self.style.configure("TLabelframe", background=bg, foreground=fg)
-            self.style.configure("TLabelframe.Label", background=bg, foreground="#00b0ff" if self.dark_theme else "#0277bd")
+            self.style.configure("TLabelframe", background=card, foreground=fg, bordercolor=border, relief="solid")
+            self.style.configure("TLabelframe.Label", background=bg, foreground=accent, font=("TkDefaultFont", 10, "bold"))
             self.style.configure("TLabel", background=bg, foreground=fg)
+            self.style.configure("TCheckbutton", background=bg, foreground=fg)
+            self.style.map("TCheckbutton", background=[("active", bg)], foreground=[("active", fg)])
+            self.style.configure("TButton", background=btn_bg, foreground=fg, bordercolor=border, padding=(8, 4))
+            self.style.map("TButton", background=[("active", btn_hov), ("disabled", bg)],
+                           foreground=[("disabled", "#7C8FA8" if dark else "#64748B")])
+            self.style.configure("TEntry", fieldbackground=inp, foreground=fg, insertcolor=fg, bordercolor=border)
+            self.style.configure("TSpinbox", fieldbackground=inp, foreground=fg, background=btn_bg,
+                                 arrowcolor=fg, bordercolor=border)
+            self.style.configure("TCombobox", fieldbackground=inp, foreground=fg, background=btn_bg,
+                                 arrowcolor=fg, bordercolor=border)
+            self.style.map("TCombobox", fieldbackground=[("readonly", inp)], foreground=[("readonly", fg)],
+                           selectbackground=[("readonly", "#0369A1")], selectforeground=[("readonly", "#FFFFFF")])
+            self.style.configure("TNotebook", background=bg, bordercolor=border)
+            self.style.configure("TNotebook.Tab", background=tab_bg, foreground=fg, padding=(12, 6))
+            self.style.map("TNotebook.Tab", background=[("selected", tab_sel), ("active", btn_hov)],
+                           foreground=[("selected", "#FFFFFF" if dark else "#0A0F1A")])
+            self.style.configure("TProgressbar", background="#0284C7", troughcolor="#1E293B" if dark else "#334155")
+            if hasattr(self, "adv_canvas"):
+                self.adv_canvas.configure(bg=bg)
             for w in (self.chat_text, self.input_text, self.sys_text):
-                w.configure(bg=inp, fg=fg, insertbackground=fg)
-            self.theme_btn.configure(text="☀️ Light" if self.dark_theme else "🌙 Dark")
+                w.configure(bg=inp, fg=fg, insertbackground=fg, selectbackground="#0369A1", selectforeground="#FFFFFF")
+            if hasattr(self, "guide_text"):
+                self.guide_text.configure(bg=inp, fg=fg, selectbackground="#0369A1", selectforeground="#FFFFFF")
+            self.chat_text.tag_configure("think", foreground="#CBD5E1" if dark else "#334155", font=("TkFixedFont", 9, "italic"))
+            self.chat_text.tag_configure("foot", foreground="#4ADE80" if dark else "#065F2A", font=("TkFixedFont", 9, "bold"))
+            self.chat_text.tag_configure("err", foreground="#FF7B7B" if dark else "#B91C1C", font=("TkFixedFont", 9, "bold"))
+            self.theme_btn.configure(text="☀️ Light" if dark else "🌙 Dark")
 
         def _toggle_sidecar(self) -> None:
             if not self.sidecar_open:
