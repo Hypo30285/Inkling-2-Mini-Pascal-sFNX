@@ -125,6 +125,26 @@ InklingEngine::InklingEngine(InklingModel& model, const EngineOpts& opts)
 
         // LM head & argmax/top-k/penalty scratch
         W.head_logits = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * (size_t) cm.n_vocab * sizeof(float)));
+        if (cm.lm_head_6p2.hi != nullptr) {
+            W.head_xq = reinterpret_cast<int8_t*>(wmalloc(W, (size_t) INK_MAXT * N_EMB));
+            W.head_xd = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * (N_EMB / 32) * sizeof(float)));
+            W.vh_work.max_rows = cm.n_vocab;
+            W.vh_work.max_in   = N_EMB;
+            W.vh_work.max_T    = INK_MAXT;
+            W.vh_work.xd_half  = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * (N_EMB / 32) * sizeof(float)));
+            W.vh_work.sx253    = reinterpret_cast<int32_t*>(wmalloc(W, (size_t) INK_MAXT * (N_EMB / 16) * sizeof(int32_t)));
+            W.vh_work.act_meta = reinterpret_cast<float2*>(wmalloc(W, (size_t) INK_MAXT * sizeof(float2)));
+            W.vh_work.lb       = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * (size_t) cm.n_vocab * sizeof(float)));
+            W.vh_work.ub       = W.head_logits;  // reuse head_logits (0 duplicate [INK_MAXT * n_vocab] alloc)
+            W.vh_work.cta_max  = reinterpret_cast<float*>(wmalloc(W, vhead_cta_max_floats(cm.n_vocab, INK_MAXT) * sizeof(float)));
+            W.vh_work.lcut     = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * sizeof(float)));
+            W.vh_work.cand_idx = reinterpret_cast<int32_t*>(wmalloc(W, (size_t) INK_MAXT * (size_t) cm.n_vocab * sizeof(int32_t)));
+            W.vh_work.cand_cnt = reinterpret_cast<uint32_t*>(wmalloc(W, (size_t) INK_MAXT * sizeof(uint32_t)));
+            W.vh_work.am_keys  = reinterpret_cast<unsigned long long*>(wmalloc(W, (size_t) INK_MAXT * sizeof(unsigned long long)));
+            W.vh_work.err      = reinterpret_cast<unsigned*>(wmalloc(W, sizeof(unsigned)));
+            eck(cudaMemset(W.vh_work.am_keys, 0, (size_t) INK_MAXT * sizeof(unsigned long long)), "zero vh am_keys");
+            eck(cudaMemset(W.vh_work.err, 0, sizeof(unsigned)), "zero vh err");
+        }
         W.best_val    = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * sizeof(float)));
         W.best_idx    = reinterpret_cast<int*>(wmalloc(W, (size_t) INK_MAXT * sizeof(int)));
         W.topk_val    = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * INK_TOPK_N * sizeof(float)));
@@ -188,6 +208,10 @@ InklingEngine::~InklingEngine() {
                 cudaGraphExecDestroy(W.win_graphs[t]);
                 W.win_graphs[t] = nullptr;
             }
+            if (W.win_graphs_nohead[t]) {
+                cudaGraphExecDestroy(W.win_graphs_nohead[t]);
+                W.win_graphs_nohead[t] = nullptr;
+            }
         }
         if (W.st) cudaStreamDestroy(W.st);
         for (void* p : W.dev_allocs) cudaFree(p);
@@ -199,6 +223,7 @@ void InklingEngine::reset() {
     pos_ = 0;
     last_T_ = 0;
     uncommitted_ = false;
+    last_skipped_head_ = false;
     const size_t total_conv_bytes =
         (size_t) N_VIRT * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN * sizeof(float);
 
@@ -234,6 +259,10 @@ void InklingEngine::dspark_attach(const DSpark& ds) {
             if (W.win_graphs[t]) {
                 cudaGraphExecDestroy(W.win_graphs[t]);
                 W.win_graphs[t] = nullptr;
+            }
+            if (W.win_graphs_nohead[t]) {
+                cudaGraphExecDestroy(W.win_graphs_nohead[t]);
+                W.win_graphs_nohead[t] = nullptr;
             }
         }
     }
@@ -300,7 +329,7 @@ void InklingEngine::check_ring_errors() const {
 #endif
 }
 
-void InklingEngine::launch_card_window(int c, int T, bool save_snaps, bool capture_taps) {
+void InklingEngine::launch_card_window(int c, int T, bool save_snaps, bool capture_taps, bool skip_head) {
     auto& W = cards_[(size_t) c];
     const auto& cm = m_.card(c);
     const auto& hp = m_.hp();
@@ -658,11 +687,14 @@ void InklingEngine::launch_card_window(int c, int T, bool save_snaps, bool captu
     mark_a();
     attn_res_mix(W.block_bank, n_blocks, W.cur, cm.output_res_query,
                  1, W.ffn_inp, T, st, hp.rms_eps, block_stride, block_stride);
-    const bool need_f32_head = (cm.lm_head.type == T_F32);
-    const bool need_q81_head = (cm.lm_head.type == T_Q6_K);
+    const bool use_6p2 = (cm.lm_head_6p2.hi != nullptr);
+    const bool need_f32_head = (!use_6p2 && cm.lm_head.type == T_F32);
+    const bool need_q81_head = (!use_6p2 && cm.lm_head.type == T_Q6_K);
     const bool need_norm_y   = (need_f32_head || capture_taps || debug_dump != nullptr);
     rms_norm_quant(W.ffn_inp, cm.output_norm, need_norm_y ? W.cur : nullptr,
-                   W.xq, W.xd, need_q81_head ? W.xq81 : nullptr, T, N_EMB, hp.rms_eps, st);
+                   use_6p2 ? W.head_xq : W.xq,
+                   use_6p2 ? W.head_xd : W.xd,
+                   need_q81_head ? W.xq81 : nullptr, T, N_EMB, hp.rms_eps, st);
 
     if (capture_taps && ds_ && (int) ds_states_.size() > c) {
         const auto& tl = ds_->target_layers();
@@ -675,12 +707,22 @@ void InklingEngine::launch_card_window(int c, int T, bool save_snaps, bool captu
     }
     maybe_dump("result_norm", N_VIRT, W.cur, N_EMB);
 
-    dense_matmul(cm.lm_head, W.cur, W.xq, W.xd, need_q81_head ? W.xq81 : nullptr, W.head_logits, T, st);
-    softcap_and_argmax(W.head_logits, T, cm.n_vocab, cm.vocab0, N_VOCAB_UNPAD,
-                       hp.final_logit_softcap, W.best_val, W.best_idx, st);
+    if (use_6p2) {
+        if (!skip_head) {
+            vhead_verify_6p2(cm.lm_head_6p2, W.head_xq, W.head_xd,
+                             T, cm.vocab0, N_VOCAB_UNPAD, hp.final_logit_softcap,
+                             W.best_val, W.best_idx, W.vh_work, st);
+            eck(cudaMemcpyAsync(W.host_best_val, W.best_val, (size_t) T * sizeof(float), cudaMemcpyDeviceToHost, st), "dl best_val");
+            eck(cudaMemcpyAsync(W.host_best_idx, W.best_idx, (size_t) T * sizeof(int),   cudaMemcpyDeviceToHost, st), "dl best_idx");
+        }
+    } else {
+        dense_matmul(cm.lm_head, W.cur, W.xq, W.xd, need_q81_head ? W.xq81 : nullptr, W.head_logits, T, st);
+        softcap_and_argmax(W.head_logits, T, cm.n_vocab, cm.vocab0, N_VOCAB_UNPAD,
+                           hp.final_logit_softcap, W.best_val, W.best_idx, st);
 
-    eck(cudaMemcpyAsync(W.host_best_val, W.best_val, (size_t) T * sizeof(float), cudaMemcpyDeviceToHost, st), "dl best_val");
-    eck(cudaMemcpyAsync(W.host_best_idx, W.best_idx, (size_t) T * sizeof(int),   cudaMemcpyDeviceToHost, st), "dl best_idx");
+        eck(cudaMemcpyAsync(W.host_best_val, W.best_val, (size_t) T * sizeof(float), cudaMemcpyDeviceToHost, st), "dl best_val");
+        eck(cudaMemcpyAsync(W.host_best_idx, W.best_idx, (size_t) T * sizeof(int),   cudaMemcpyDeviceToHost, st), "dl best_idx");
+    }
     mark_b(pstats_.lm_head_ms);
 
     if (do_trace) {
@@ -691,7 +733,7 @@ void InklingEngine::launch_card_window(int c, int T, bool save_snaps, bool captu
 }
 
 std::vector<int> InklingEngine::run_window_impl(const std::vector<int>& tokens,
-                                                bool save_snaps, bool capture_taps) {
+                                                bool save_snaps, bool capture_taps, bool skip_head) {
     const int T = (int) tokens.size();
     if (T < 1 || T > INK_MAXT) {
         throw std::runtime_error("engine: window T=" + std::to_string(T) + " out of range 1..16");
@@ -746,19 +788,25 @@ std::vector<int> InklingEngine::run_window_impl(const std::vector<int>& tokens,
         eck(cudaMemcpyAsync(W.tag_dev, &cur_tag, sizeof(unsigned), cudaMemcpyHostToDevice, W.st), "win tag");
     }
 
+    const bool eff_skip_head = skip_head && (m_.card(0).lm_head_6p2.hi != nullptr);
     const bool use_graph = opts_.cuda_graphs && !opts_.phase_trace && (debug_dump == nullptr);
 
-    if (use_graph && cards_[0].win_graphs[T] == nullptr) {
+    auto graph_slot = [&](int c) -> cudaGraphExec_t& {
+        return eff_skip_head ? cards_[(size_t) c].win_graphs_nohead[T]
+                             : cards_[(size_t) c].win_graphs[T];
+    };
+
+    if (use_graph && graph_slot(0) == nullptr) {
         // Capture per-card CUDA graphs (always with save_snaps=true & capture_taps=(ds_!=nullptr)
         // so both window() and verify() reuse the exact same captured graph!)
         for (int c = 0; c < NCARD; ++c) {
             auto& W = cards_[(size_t) c];
             eck(cudaSetDevice(W.dev), "cap setdev");
             eck(cudaStreamBeginCapture(W.st, cudaStreamCaptureModeRelaxed), "begin capture");
-            launch_card_window(c, T, true, ds_ != nullptr);
+            launch_card_window(c, T, true, ds_ != nullptr, eff_skip_head);
             cudaGraph_t gr = nullptr;
             eck(cudaStreamEndCapture(W.st, &gr), "end capture");
-            eck(cudaGraphInstantiate(&W.win_graphs[T], gr, nullptr, nullptr, 0), "instantiate graph");
+            eck(cudaGraphInstantiate(&graph_slot(c), gr, nullptr, nullptr, 0), "instantiate graph");
             cudaGraphDestroy(gr);
         }
     }
@@ -767,11 +815,11 @@ std::vector<int> InklingEngine::run_window_impl(const std::vector<int>& tokens,
         // Launch all cards back-to-back with minimal host skew so BAR1 P2P rings lockstep cleanly
         for (int c = 0; c < NCARD; ++c) {
             eck(cudaSetDevice(cards_[(size_t) c].dev), "graph launch setdev");
-            eck(cudaGraphLaunch(cards_[(size_t) c].win_graphs[T], cards_[(size_t) c].st), "graph launch");
+            eck(cudaGraphLaunch(graph_slot(c), cards_[(size_t) c].st), "graph launch");
         }
     } else if constexpr (NCARD == 1) {
         eck(cudaSetDevice(cards_[0].dev), "eager setdev");
-        launch_card_window(0, T, save_snaps, capture_taps);
+        launch_card_window(0, T, save_snaps, capture_taps, eff_skip_head);
     } else {
         std::vector<std::exception_ptr> errs(NCARD, nullptr);
         std::vector<std::thread> ths;
@@ -780,7 +828,7 @@ std::vector<int> InklingEngine::run_window_impl(const std::vector<int>& tokens,
             ths.emplace_back([&, c]() {
                 try {
                     eck(cudaSetDevice(cards_[(size_t) c].dev), "eager setdev");
-                    launch_card_window(c, T, save_snaps, capture_taps);
+                    launch_card_window(c, T, save_snaps, capture_taps, eff_skip_head);
                 } catch (...) {
                     errs[(size_t) c] = std::current_exception();
                 }
@@ -796,23 +844,28 @@ std::vector<int> InklingEngine::run_window_impl(const std::vector<int>& tokens,
     }
     check_ring_errors();
 
-    // Merge per-card argmax over unpadded vocab
-    std::vector<int> greedy((size_t) T, 0);
-    for (int t = 0; t < T; ++t) {
-        float best_v = cards_[0].host_best_val[t];
-        int best_i = cards_[0].host_best_idx[t];
-        for (int c = 1; c < NCARD; ++c) {
-            const float v = cards_[(size_t) c].host_best_val[t];
-            const int idx = cards_[(size_t) c].host_best_idx[t];
-            if (v > best_v || (v == best_v && idx < best_i)) {
-                best_v = v;
-                best_i = idx;
+    last_T_ = T;
+    last_skipped_head_ = eff_skip_head;
+
+    std::vector<int> greedy;
+    if (!eff_skip_head) {
+        // Merge per-card argmax over unpadded vocab
+        greedy.assign((size_t) T, 0);
+        for (int t = 0; t < T; ++t) {
+            float best_v = cards_[0].host_best_val[t];
+            int best_i = cards_[0].host_best_idx[t];
+            for (int c = 1; c < NCARD; ++c) {
+                const float v = cards_[(size_t) c].host_best_val[t];
+                const int idx = cards_[(size_t) c].host_best_idx[t];
+                if (v > best_v || (v == best_v && idx < best_i)) {
+                    best_v = v;
+                    best_i = idx;
+                }
             }
+            greedy[(size_t) t] = best_i;
         }
-        greedy[(size_t) t] = best_i;
     }
 
-    last_T_ = T;
     last_window_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t0).count();
     return greedy;
@@ -827,11 +880,11 @@ std::vector<int> InklingEngine::window(const std::vector<int>& tokens) {
     return g;
 }
 
-std::vector<int> InklingEngine::verify(const std::vector<int>& tokens) {
+std::vector<int> InklingEngine::verify(const std::vector<int>& tokens, bool skip_head) {
     if (uncommitted_) {
         throw std::runtime_error("engine::verify: previous verify() not committed");
     }
-    auto g = run_window_impl(tokens, true, ds_ != nullptr);
+    auto g = run_window_impl(tokens, true, ds_ != nullptr, skip_head);
     uncommitted_ = true;
     return g;
 }
@@ -893,6 +946,18 @@ std::vector<float> InklingEngine::last_logits(int T) const {
     if (T < 1 || T > last_T_) {
         throw std::runtime_error("engine::last_logits: invalid T");
     }
+    // When 6+2 LM head is active, reconstruct exact full softcapped logits from saved head_xq/head_xd.
+    for (int c = 0; c < NCARD; ++c) {
+        const auto& cm = m_.card(c);
+        const auto& W = cards_[(size_t) c];
+        if (cm.lm_head_6p2.hi != nullptr) {
+            eck(cudaSetDevice(W.dev), "logits 6p2 setdev");
+            vhead_all_logits_6p2(cm.lm_head_6p2, W.head_xq, W.head_xd, W.head_logits, T, cm.n_vocab, W.st);
+            if (m_.hp().final_logit_softcap > 0.0f) {
+                logit_softcap(W.head_logits, T, cm.n_vocab, m_.hp().final_logit_softcap, W.st);
+            }
+        }
+    }
     std::vector<float> out((size_t) T * N_VOCAB_UNPAD, 0.0f);
     for (int c = 0; c < NCARD; ++c) {
         const auto& cm = m_.card(c);
@@ -901,6 +966,9 @@ std::vector<float> InklingEngine::last_logits(int T) const {
         const int n_valid = std::min(cm.n_vocab, N_VOCAB_UNPAD - cm.vocab0);
         std::vector<float> slice((size_t) T * (size_t) cm.n_vocab);
         eck(cudaSetDevice(W.dev), "logits setdev");
+        if (cm.lm_head_6p2.hi != nullptr) {
+            eck(cudaStreamSynchronize(W.st), "logits 6p2 sync");
+        }
         eck(cudaMemcpy(slice.data(), W.head_logits, slice.size() * sizeof(float), cudaMemcpyDeviceToHost), "logits dl");
         for (int t = 0; t < T; ++t) {
             std::memcpy(out.data() + (size_t) t * N_VOCAB_UNPAD + cm.vocab0,
@@ -958,15 +1026,29 @@ std::vector<std::vector<Cand>> InklingEngine::top_tokens(
             }
         }
 
-        float* row_logits = W.head_logits + (size_t) row0 * (size_t) cm.n_vocab;
-        topk_rows_penalized(
-            row_logits, n_rows, cm.n_vocab, cm.vocab0, N_VOCAB_UNPAD,
-            card_has_pen ? W.pen_tok : nullptr,
-            card_has_pen ? W.pen_cnt : nullptr,
-            card_has_pen ? W.pen_n   : nullptr,
-            INK_PEN_MAX_UNIQUE,
-            card_has_pen ? W.pen_par : nullptr,
-            W.topk_val, W.topk_idx, W.st);
+        if (cm.lm_head_6p2.hi != nullptr) {
+            const int8_t* xq_off = W.head_xq + (size_t) row0 * N_EMB;
+            const float* xd_off  = W.head_xd + (size_t) row0 * (N_EMB / 32);
+            vhead_top_tokens_6p2(
+                cm.lm_head_6p2, xq_off, xd_off, n_rows, cm.vocab0, N_VOCAB_UNPAD,
+                m_.hp().final_logit_softcap,
+                card_has_pen ? W.pen_tok : nullptr,
+                card_has_pen ? W.pen_cnt : nullptr,
+                card_has_pen ? W.pen_n   : nullptr,
+                INK_PEN_MAX_UNIQUE,
+                card_has_pen ? W.pen_par : nullptr,
+                W.topk_val, W.topk_idx, W.vh_work, W.st);
+        } else {
+            float* row_logits = W.head_logits + (size_t) row0 * (size_t) cm.n_vocab;
+            topk_rows_penalized(
+                row_logits, n_rows, cm.n_vocab, cm.vocab0, N_VOCAB_UNPAD,
+                card_has_pen ? W.pen_tok : nullptr,
+                card_has_pen ? W.pen_cnt : nullptr,
+                card_has_pen ? W.pen_n   : nullptr,
+                INK_PEN_MAX_UNIQUE,
+                card_has_pen ? W.pen_par : nullptr,
+                W.topk_val, W.topk_idx, W.st);
+        }
 
         const size_t k_elems = (size_t) n_rows * INK_TOPK_N;
         eck(cudaMemcpyAsync(W.host_topk_val, W.topk_val, k_elems * sizeof(float),
@@ -1009,7 +1091,7 @@ int InklingEngine::sample_row(int row, const SamplingParams& sp,
         throw std::runtime_error("engine::sample_row: row out of range");
     }
     const bool neutral_pen = !has_penalties(sp);
-    if (sp.temp <= 0.0f && neutral_pen) {
+    if (sp.temp <= 0.0f && neutral_pen && !last_skipped_head_) {
         float best_v = cards_[0].host_best_val[row];
         int best_i = cards_[0].host_best_idx[row];
         for (int c = 1; c < NCARD; ++c) {

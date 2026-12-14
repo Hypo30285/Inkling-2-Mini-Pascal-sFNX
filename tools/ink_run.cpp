@@ -46,6 +46,8 @@ void usage() {
         "  --min-drafts <N>           DSpark min drafts before early-stop (default: 2)\n"
         "  --dspark-w1-vram <auto|0|1> DSpark markov_w1 VRAM mode (default: auto)\n"
         "  --no-dspark-graphs         Disable DSpark CUDA Graph capture\n"
+        "  --fasthead <K>             DSpark clustered FASTHEAD top-K clusters (default: 0=off)\n"
+        "  --no-vhead-6p2             Disable lossless 6+2 LM head (use Q8S fallback)\n"
         "  --expert-ram-gib <F>       Force ExpertCache host RAM offload (GiB)\n"
         "  --gpu-reserve <MiB>        VRAM headroom reserve per GPU (default: 1024)\n"
         "  --route-out <file.bin>     Save [24][128] uint32 expert route counts\n"
@@ -88,6 +90,8 @@ int main(int argc, char** argv) {
         else if (a == "--min-drafts") dsopts.stop.min_drafts = std::max(0, std::stoi(need()));
         else if (a == "--dspark-w1-vram") dsopts.w1_vram_mode = ink::parse_w1_vram_mode(need());
         else if (a == "--no-dspark-graphs") dsopts.cuda_graphs = false;
+        else if (a == "--fasthead") dsopts.fasthead_k = std::max(0, std::stoi(need()));
+        else if (a == "--no-vhead-6p2") mopts.vhead_6p2 = 0;
         else if (a == "--expert-ram-gib") mopts.expert_ram_gib = std::stod(need());
         else if (a == "--gpu-reserve") mopts.gpu_reserve_mib = std::stoi(need());
         else if (a == "--route-in") route_in = need();
@@ -106,6 +110,7 @@ int main(int argc, char** argv) {
         const auto t_ld0 = std::chrono::steady_clock::now();
         dsopts.gpu_reserve_mib = mopts.gpu_reserve_mib;
         dsopts.gpu1_reserve_mib = mopts.gpu1_reserve_mib;
+        if (dsopts.fasthead_k > 0) mopts.vhead_clusters = true;
         ink::InklingModel model(model_path, mopts);
         ink::InklingEngine engine(model, eopts);
         std::unique_ptr<ink::DSpark> ds;
