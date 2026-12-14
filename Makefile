@@ -40,7 +40,7 @@ $(call stamp,build/ncard,$(INK_NCARD))
 CORE_HDRS := src/platform.hpp src/sm61_ops.cuh src/card_check.hpp src/gguf.hpp \
              src/pf_ring_plan.hpp src/peer_ring.cuh src/peer_probe.hpp src/model.hpp
 
-KERNEL_HDRS := src/inkling_kernels.cuh src/inkling_attn.cuh src/inkling_moe.cuh
+KERNEL_HDRS := src/inkling_kernels.cuh src/inkling_dense_opt.cuh src/inkling_attn.cuh src/inkling_moe.cuh
 
 CORE_OBJS := build/gguf.o build/peer_probe.o build/model.o
 ENGINE_OBJS := $(CORE_OBJS) build/dspark.o build/prefill.o build/engine.o

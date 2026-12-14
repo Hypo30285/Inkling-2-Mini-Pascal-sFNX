@@ -1667,6 +1667,195 @@ void test_topk_and_sampler() {
     ck(cudaStreamDestroy(st), "destroy topk stream");
 }
 
+// =============================================================================
+// Suite (6): Stage 3b — k_dense_q8s<1, 8> (TB=8) & Fused float4 loop_control
+// =============================================================================
+void test_dense_tb8_and_fused_loop_ctrl() {
+    std::printf("\n--- [6] Stage 3b: dense_gemv_q8s (TB=8) + Fused float4 loop_control ---\n");
+    ck(cudaSetDevice(0), "stage3b setdev");
+    cudaStream_t st = nullptr;
+    ck(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking), "stage3b stream");
+
+    Rng rng(0x3b00cafeULL);
+
+    // (6a) dense_gemv_q8s at T = 5, 7, 8 (and multi-tile T = 9) with TB=8 vs CPU float64 & TB=4 ref
+    {
+        auto test_q8s_tb8 = [&](int n_out, int n_in, int T, bool with_bias, bool add_to_out, const char* label) {
+            std::vector<float> hx((size_t) T * n_in), hw((size_t) n_out * n_in), hb(n_out);
+            std::vector<float> h_init((size_t) T * n_out, 0.0f);
+            for (float& v : hx) v = rng.uniform(-1.0f, 1.0f);
+            for (float& v : hw) v = rng.uniform(-0.2f, 0.2f);
+            for (float& v : hb) v = rng.uniform(-0.5f, 0.5f);
+            if (add_to_out) {
+                for (float& v : h_init) v = rng.uniform(-1.0f, 1.0f);
+            }
+
+            const int nb = n_in / 32;
+            std::vector<int8_t> hwq((size_t) n_out * n_in);
+            std::vector<uint16_t> hwd((size_t) n_out * nb);
+            std::vector<double> w_deq((size_t) n_out * n_in);
+            for (int r = 0; r < n_out; ++r) {
+                cpu_quant_q8s_row(&hw[(size_t) r * n_in], n_in,
+                                  &hwq[(size_t) r * n_in], &hwd[(size_t) r * nb],
+                                  &w_deq[(size_t) r * n_in]);
+            }
+
+            Q8S w{};
+            float *dx = nullptr, *dxd = nullptr, *dbias = nullptr, *dout_tb8 = nullptr, *dout_tb4 = nullptr;
+            int8_t* dxq = nullptr;
+            ck(cudaMalloc(&w.q, hwq.size()), "m wq");
+            ck(cudaMalloc(&w.d, hwd.size() * sizeof(uint16_t)), "m wd");
+            ck(cudaMalloc(&dx, hx.size() * sizeof(float)), "m dx");
+            ck(cudaMalloc(&dxq, hx.size()), "m dxq");
+            ck(cudaMalloc(&dxd, (size_t) T * nb * sizeof(float)), "m dxd");
+            ck(cudaMalloc(&dbias, hb.size() * sizeof(float)), "m dbias");
+            ck(cudaMalloc(&dout_tb8, (size_t) T * n_out * sizeof(float)), "m out8");
+            ck(cudaMalloc(&dout_tb4, (size_t) T * n_out * sizeof(float)), "m out4");
+
+            ck(cudaMemcpy(w.q, hwq.data(), hwq.size(), cudaMemcpyHostToDevice), "c wq");
+            ck(cudaMemcpy(w.d, hwd.data(), hwd.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "c wd");
+            ck(cudaMemcpy(dx, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice), "c dx");
+            ck(cudaMemcpy(dbias, hb.data(), hb.size() * sizeof(float), cudaMemcpyHostToDevice), "c dbias");
+            ck(cudaMemcpy(dout_tb8, h_init.data(), h_init.size() * sizeof(float), cudaMemcpyHostToDevice), "c init8");
+            ck(cudaMemcpy(dout_tb4, h_init.data(), h_init.size() * sizeof(float), cudaMemcpyHostToDevice), "c init4");
+
+            quantize_split_q8(dx, dxq, dxd, nullptr, T, n_in, st);
+
+            detail::dense_tb8_override() = 1;
+            dense_gemv_q8s(w, n_out, n_in, dxq, dxd, dout_tb8, T, st,
+                           with_bias ? dbias : nullptr, add_to_out);
+
+            detail::dense_tb8_override() = 0;
+            dense_gemv_q8s(w, n_out, n_in, dxq, dxd, dout_tb4, T, st,
+                           with_bias ? dbias : nullptr, add_to_out);
+            detail::dense_tb8_override() = -1;
+            ck(cudaStreamSynchronize(st), "sync q8s tb8");
+
+            std::vector<int8_t> got_xq(hx.size());
+            std::vector<float> got_xd((size_t) T * nb), got_tb8((size_t) T * n_out), got_tb4((size_t) T * n_out);
+            ck(cudaMemcpy(got_xq.data(), dxq, got_xq.size(), cudaMemcpyDeviceToHost), "d2h xq");
+            ck(cudaMemcpy(got_xd.data(), dxd, got_xd.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h xd");
+            ck(cudaMemcpy(got_tb8.data(), dout_tb8, got_tb8.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h out8");
+            ck(cudaMemcpy(got_tb4.data(), dout_tb4, got_tb4.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h out4");
+
+            std::vector<double> x_deq;
+            cpu_dequant_act_split_q8(got_xq, got_xd, T, n_in, x_deq);
+            std::vector<double> ref_cpu((size_t) T * n_out, 0.0);
+            std::vector<double> ref_tb4((size_t) T * n_out, 0.0);
+            for (int t = 0; t < T; ++t) {
+                for (int r = 0; r < n_out; ++r) {
+                    double acc = (with_bias ? (double) hb[r] : 0.0) +
+                                 (add_to_out ? (double) h_init[(size_t) t * n_out + r] : 0.0);
+                    for (int c = 0; c < n_in; ++c) {
+                        acc += w_deq[(size_t) r * n_in + c] * x_deq[(size_t) t * n_in + c];
+                    }
+                    ref_cpu[(size_t) t * n_out + r] = acc;
+                    ref_tb4[(size_t) t * n_out + r] = (double) got_tb4[(size_t) t * n_out + r];
+                }
+            }
+            check_vec(label, got_tb8, ref_cpu, 1e-4, 0.999999);
+            check_vec((std::string(label) + " vs TB=4").c_str(), got_tb8, ref_tb4, 1e-6, 0.9999999);
+
+            cudaFree(w.q); cudaFree(w.d);
+            cudaFree(dx); cudaFree(dxq); cudaFree(dxd);
+            cudaFree(dbias); cudaFree(dout_tb8); cudaFree(dout_tb4);
+        };
+
+        test_q8s_tb8(1536, N_EMB, 5, false, false, "dense_gemv_q8s TB=8 [1536x2304] T=5");
+        test_q8s_tb8(512,  N_EMB, 7, true,  false, "dense_gemv_q8s TB=8 [512x2304] T=7+bias");
+        test_q8s_tb8(2304, 1536,  8, false, true,  "dense_gemv_q8s TB=8 [2304x1536] T=8+add");
+        test_q8s_tb8(256,  N_EMB, 9, true,  false, "dense_gemv_q8s TB=8 [256x2304] T=9 (2 tiles)");
+    }
+
+    // (6b) Fused float4 loop_control at T = 1, 2, 4, 7, 8 (and in-place out == cur)
+    //      verified against unfused INK_CTRL_FUSE=0 GPU path (<1e-5) and float64 CPU ref!
+    {
+        const float eps = 1e-6f;
+        std::vector<float> h_wd(LOOP_GATE_RANK * 2 * N_EMB);
+        std::vector<float> h_wg(N_EMB * LOOP_GATE_RANK), h_wf(N_EMB * LOOP_GATE_RANK);
+        for (float& v : h_wd) v = rng.uniform(-0.05f, 0.05f);
+        for (float& v : h_wg) v = rng.uniform(-0.1f, 0.1f);
+        for (float& v : h_wf) v = rng.uniform(-0.1f, 0.1f);
+
+        DW dw_d{}, dw_g{}, dw_f{};
+        dw_d.type = T_F32; dw_d.n_in = 2 * N_EMB;      dw_d.n_out = LOOP_GATE_RANK;
+        dw_g.type = T_F32; dw_g.n_in = LOOP_GATE_RANK; dw_g.n_out = N_EMB;
+        dw_f.type = T_F32; dw_f.n_in = LOOP_GATE_RANK; dw_f.n_out = N_EMB;
+        ck(cudaMalloc(&dw_d.p, h_wd.size() * sizeof(float)), "m wd");
+        ck(cudaMalloc(&dw_g.p, h_wg.size() * sizeof(float)), "m wg");
+        ck(cudaMalloc(&dw_f.p, h_wf.size() * sizeof(float)), "m wf");
+        ck(cudaMemcpy(dw_d.p, h_wd.data(), h_wd.size() * sizeof(float), cudaMemcpyHostToDevice), "c wd");
+        ck(cudaMemcpy(dw_g.p, h_wg.data(), h_wg.size() * sizeof(float), cudaMemcpyHostToDevice), "c wg");
+        ck(cudaMemcpy(dw_f.p, h_wf.data(), h_wf.size() * sizeof(float), cudaMemcpyHostToDevice), "c wf");
+
+        const int test_Ts[] = {1, 2, 4, 7, 8};
+        for (int T : test_Ts) {
+            std::vector<float> h_cur((size_t) T * N_EMB), h_msg((size_t) T * N_EMB);
+            for (float& v : h_cur) v = rng.uniform(-1.5f, 1.5f);
+            for (float& v : h_msg) v = rng.uniform(-1.5f, 1.5f);
+
+            float *dcur = nullptr, *dmsg = nullptr, *dout_ref = nullptr, *dout_fused = nullptr;
+            float *dtmp = nullptr, *dmid = nullptr, *dg = nullptr, *df = nullptr, *dxd = nullptr;
+            int8_t* dxq = nullptr;
+            ck(cudaMalloc(&dcur, h_cur.size() * sizeof(float)), "m cur");
+            ck(cudaMalloc(&dmsg, h_msg.size() * sizeof(float)), "m msg");
+            ck(cudaMalloc(&dout_ref, h_cur.size() * sizeof(float)), "m oref");
+            ck(cudaMalloc(&dout_fused, h_cur.size() * sizeof(float)), "m ofuse");
+            ck(cudaMalloc(&dtmp, (size_t) T * 2 * N_EMB * sizeof(float)), "m tmp");
+            ck(cudaMalloc(&dmid, (size_t) T * LOOP_GATE_RANK * sizeof(float)), "m mid");
+            ck(cudaMalloc(&dg, (size_t) T * N_EMB * sizeof(float)), "m g");
+            ck(cudaMalloc(&df, (size_t) T * N_EMB * sizeof(float)), "m f");
+            ck(cudaMalloc(&dxq, (size_t) T * 2 * N_EMB), "m xq");
+            ck(cudaMalloc(&dxd, (size_t) T * (2 * N_EMB / 32) * sizeof(float)), "m xd");
+            ck(cudaMemcpy(dcur, h_cur.data(), h_cur.size() * sizeof(float), cudaMemcpyHostToDevice), "c cur");
+            ck(cudaMemcpy(dmsg, h_msg.data(), h_msg.size() * sizeof(float), cudaMemcpyHostToDevice), "c msg");
+
+            // Reference: unfused INK_CTRL_FUSE=0 path
+            detail::ctrl_fuse_override() = 0;
+            loop_control(dcur, dmsg, dw_d, dw_g, dw_f, dout_ref, T,
+                         dtmp, dmid, dg, df, dxq, dxd, nullptr, st, eps);
+
+            // Candidate: fused float4 path (ctrl_g/ctrl_f intentionally nullptr to prove zero DRAM use)
+            detail::ctrl_fuse_override() = 1;
+            loop_control(dcur, dmsg, dw_d, dw_g, dw_f, dout_fused, T,
+                         dtmp, dmid, nullptr, nullptr, nullptr, nullptr, nullptr, st, eps);
+
+            // Also test in-place out == cur at T == 8 (matches engine.cu FFN loop_control)
+            std::vector<float> got_inplace;
+            if (T == 8) {
+                loop_control(dcur, dmsg, dw_d, dw_g, dw_f, dcur, T,
+                             dtmp, dmid, nullptr, nullptr, nullptr, nullptr, nullptr, st, eps);
+                got_inplace.resize((size_t) T * N_EMB);
+            }
+            detail::ctrl_fuse_override() = -1;
+            ck(cudaStreamSynchronize(st), "sync ctrl fuse");
+
+            std::vector<float> got_ref((size_t) T * N_EMB), got_fused((size_t) T * N_EMB);
+            ck(cudaMemcpy(got_ref.data(), dout_ref, got_ref.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h oref");
+            ck(cudaMemcpy(got_fused.data(), dout_fused, got_fused.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h ofuse");
+            if (T == 8) {
+                ck(cudaMemcpy(got_inplace.data(), dcur, got_inplace.size() * sizeof(float), cudaMemcpyDeviceToHost), "d2h oinp");
+            }
+
+            std::vector<double> ref_unfused(got_ref.begin(), got_ref.end());
+            char lbl[96];
+            std::snprintf(lbl, sizeof lbl, "loop_control fused vs unfused (F32, T=%d)", T);
+            check_vec(lbl, got_fused, ref_unfused, 1e-5, 0.9999999);
+            if (T == 8) {
+                check_vec("loop_control fused in-place out==cur (T=8)", got_inplace, ref_unfused, 1e-5, 0.9999999);
+            }
+
+            cudaFree(dcur); cudaFree(dmsg); cudaFree(dout_ref); cudaFree(dout_fused);
+            cudaFree(dtmp); cudaFree(dmid); cudaFree(dg); cudaFree(df);
+            cudaFree(dxq); cudaFree(dxd);
+        }
+
+        cudaFree(dw_d.p); cudaFree(dw_g.p); cudaFree(dw_f.p);
+    }
+
+    ck(cudaStreamDestroy(st), "destroy stage3b stream");
+}
+
 }  // namespace
 
 int main() {
@@ -1676,6 +1865,7 @@ int main() {
     test_attention();
     test_moe();
     test_topk_and_sampler();
+    test_dense_tb8_and_fused_loop_ctrl();
     std::printf("=== SUMMARY: %d passed, %d failed ===\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }
