@@ -7,7 +7,7 @@
 - **🤗 Audited Pascal `sm_61` GGUF Models (`Q4_1`, `Q4_0`, `P6000-Optimum`, `Pure Q8_0` + `DSpark Q8_0`):** [**`Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF`**](https://huggingface.co/Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF)
 - **🔧 Mandatory Pascal Driver & `nvdriver` GTX P2P Guide:** [`docs/PASCAL_DRIVER_AND_NVDRIVER_GUIDE.md`](docs/PASCAL_DRIVER_AND_NVDRIVER_GUIDE.md)
 - **🧠 Pure-Pascal `sm_61` Architecture & Speed v2 Deep Dive:** [`docs/ARCHITECTURE_AND_OPTIMIZATION.md`](docs/ARCHITECTURE_AND_OPTIMIZATION.md)
-- **📋 Complete Z420 Engineering Dossier & Eval Tracker:** [`docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.md`](docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.md)
+- **📋 Complete Z420 Engineering Dossier & Eval Tracker:** [`docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.md`](docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.md) · [**Interactive HTML Dossier**](docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.html) *(also served live at `http://127.0.0.1:8098/dossier`)*
 - **🏁 Sister Project (`Qwen4-35B-A3B` on Pascal `GP102`):** [`Hypo30285/Qwen4-35B-A3B-Pascal-GP102-sFNX-Race`](https://github.com/Hypo30285/Qwen4-35B-A3B-Pascal-GP102-sFNX-Race)
 
 ---
@@ -242,7 +242,7 @@ All three Studio interfaces share live per-GPU VRAM/Temp/Watt telemetry, Pascal 
 | **`GET /api/driver-check`** | Live Pascal `sm_61` + `nvdriver` + CUDA `< 13.0` audit JSON |
 | **`GET /api/presets`** & **`GET /api/config`** | Enumerate all 9 `serve/*.json` hardware presets and active engine config |
 | **`POST /api/mode`** | Programmatic preset switcher / custom config applier / clean server stop (`{"profile":"2x1080ti-q4_1"}` or `{"action":"stop"}`) |
-| **`GET /`** | Built-in Browser Studio UI |
+| **`GET /` · `GET /dossier`** | Built-in Browser Studio UI & Interactive HTML Engineering Dossier (charts, VRAM calculator, 20-problem eval explorer) |
 
 > **Drop-In Client & Coding-Agent Compatibility:** Point any OpenAI-compatible client (**OpenAI Python/JS SDK**, **OpenCode**, **Cline**, **Roo Code**, **Continue.dev**, **Aider**, **Hermes Agent**, **Open WebUI**, **LiteLLM**, **LangChain**) at **`http://127.0.0.1:8098/v1`** with any non-empty API key (e.g., `local`, unless `--api-key` is configured). *(Note: uses standard OpenAI Chat Completions `/v1/chat/completions` + `/v1/models`; Anthropic `/v1/messages` and legacy `/v1/completions` are not exposed directly.)*
 

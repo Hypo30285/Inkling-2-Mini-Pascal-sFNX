@@ -1,0 +1,1113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>⚡ Inkling-2-Mini Pure-Pascal (sm_61) sFNX + DSpark — Interactive Engineering Dossier</title>
+  <link rel="icon" type="image/png" href="brand/inkling_pascal_icon.png">
+  <style>
+    :root {
+      --bg: #0b111b;
+      --bg-2: #111a2b;
+      --card: #152034;
+      --input: #070d17;
+      --border: #3f587d;
+      --border-strong: #5b7aa8;
+      --text: #f8fafc;
+      --muted: #cbd5e1;
+      --accent: #38bdf8;
+      --accent-dark: #0369a1;
+      --green: #4ade80;
+      --green-bg: #062115;
+      --amber: #fde047;
+      --amber-bg: #2a1b05;
+      --amber-border: #f59e0b;
+      --red: #ff7b7b;
+      --red-bg: #2d0e12;
+      --red-border: #ef4444;
+      --violet: #c084fc;
+      --code-bg: #070d17;
+      --mono: "Ubuntu Mono", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+      --sans: "Inter", "Ubuntu", "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+    body.light {
+      --bg: #eceff4;
+      --bg-2: #e2e8f0;
+      --card: #ffffff;
+      --input: #ffffff;
+      --border: #64748b;
+      --border-strong: #334155;
+      --text: #0a0f1a;
+      --muted: #334155;
+      --accent: #0369a1;
+      --accent-dark: #075985;
+      --green: #065f2a;
+      --green-bg: #dcfce7;
+      --amber: #78350f;
+      --amber-bg: #fef3c7;
+      --amber-border: #b45309;
+      --red: #991b1b;
+      --red-bg: #fee2e2;
+      --red-border: #dc2626;
+      --violet: #6b21a8;
+      --code-bg: #f8fafc;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.55;
+      font-size: 15px;
+    }
+    a { color: var(--accent); text-decoration: none; font-weight: 600; }
+    a:hover { text-decoration: underline; }
+    code, pre { font-family: var(--mono); }
+    code {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 0.9em;
+    }
+
+    /* Sticky Top Nav */
+    .topnav {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: var(--bg-2);
+      border-bottom: 2px solid var(--accent);
+      padding: 8px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .nav-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 800;
+      font-size: 15px;
+      color: var(--text);
+      margin-right: 8px;
+    }
+    .nav-brand img {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+    }
+    .nav-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-right: auto;
+    }
+    .nav-links a {
+      color: var(--text);
+      padding: 4px 9px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      border: 1px solid transparent;
+    }
+    .nav-links a:hover {
+      background: var(--card);
+      border-color: var(--border);
+      text-decoration: none;
+    }
+    .nav-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .live-pill {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1.5px solid var(--border-strong);
+      background: var(--card);
+      color: var(--muted);
+    }
+    .live-pill.online {
+      background: var(--green-bg);
+      border-color: var(--green);
+      color: var(--green);
+    }
+    .btn {
+      background: var(--card);
+      color: var(--text);
+      border: 1.5px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 5px 11px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.primary { background: var(--accent-dark); border-color: var(--accent); color: #ffffff; }
+    .btn.active { background: var(--accent-dark); border-color: var(--accent); color: #ffffff; }
+
+    /* Container */
+    .wrap { max-width: 1260px; margin: 0 auto; padding: 20px 18px 64px; }
+
+    /* Hero */
+    .hero {
+      background: var(--card);
+      border: 1.5px solid var(--border-strong);
+      border-radius: 14px;
+      overflow: hidden;
+      margin-bottom: 22px;
+    }
+    .hero-banner {
+      width: 100%;
+      max-height: 390px;
+      object-fit: cover;
+      display: block;
+      border-bottom: 2px solid var(--accent);
+      background: #050911;
+    }
+    .hero-body { padding: 20px 24px 22px; }
+    .hero h1 { margin: 0 0 8px; font-size: 26px; line-height: 1.2; }
+    .hero-meta {
+      color: var(--muted);
+      font-size: 13.5px;
+      margin-bottom: 14px;
+    }
+    .link-bar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+    .link-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1.5px solid var(--border-strong);
+      background: var(--bg-2);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .link-chip:hover { border-color: var(--accent); text-decoration: none; }
+    .link-chip.accent { background: var(--accent-dark); border-color: var(--accent); color: #ffffff; }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .kpi {
+      background: var(--bg-2);
+      border: 1.5px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .kpi-label {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.45px;
+      color: var(--muted);
+    }
+    .kpi-val {
+      font-family: var(--mono);
+      font-size: 24px;
+      font-weight: 800;
+      color: var(--green);
+      margin: 3px 0;
+    }
+    .kpi-val.cyan { color: var(--accent); }
+    .kpi-sub { font-size: 12.5px; color: var(--muted); }
+
+    /* Callouts */
+    .callout {
+      border-radius: 10px;
+      padding: 14px 18px;
+      margin: 18px 0;
+      border: 2px solid var(--amber-border);
+      background: var(--amber-bg);
+      color: var(--amber);
+    }
+    .callout.danger {
+      border-color: var(--red-border);
+      background: var(--red-bg);
+      color: var(--red);
+    }
+    .callout h3 { margin: 0 0 6px; font-size: 16px; }
+    .callout ul { margin: 6px 0 0; padding-left: 20px; }
+    .callout a { color: inherit; text-decoration: underline; }
+
+    /* Section Card */
+    .section {
+      background: var(--card);
+      border: 1.5px solid var(--border);
+      border-radius: 12px;
+      padding: 20px 22px;
+      margin-bottom: 22px;
+      scroll-margin-top: 68px;
+    }
+    .section h2 {
+      margin: 0 0 12px;
+      font-size: 20px;
+      border-bottom: 1.5px solid var(--border);
+      padding-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .section h3 { margin: 18px 0 8px; font-size: 16px; color: var(--accent); }
+
+    /* Tables */
+    .tbl-wrap { overflow-x: auto; margin: 10px 0; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: var(--bg-2);
+      font-weight: 800;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    tr:nth-child(even) td { background: rgba(128, 150, 190, 0.05); }
+    .num { font-family: var(--mono); font-weight: 700; white-space: nowrap; }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 800;
+      border: 1px solid transparent;
+    }
+    .badge.ok { background: var(--green-bg); color: var(--green); border-color: var(--green); }
+    .badge.warn { background: var(--amber-bg); color: var(--amber); border-color: var(--amber-border); }
+    .badge.err { background: var(--red-bg); color: var(--red); border-color: var(--red-border); }
+    .badge.info { background: var(--bg-2); color: var(--accent); border-color: var(--accent); }
+
+    /* Interactive Controls */
+    .ctrl-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin: 10px 0 14px;
+    }
+    select, input[type="search"] {
+      background: var(--input);
+      color: var(--text);
+      border: 1.5px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 13.5px;
+      font-family: inherit;
+    }
+    option { background: var(--input); color: var(--text); }
+
+    /* Interactive Chart */
+    .chart-box {
+      background: var(--bg-2);
+      border: 1.5px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      margin-top: 8px;
+    }
+    .bar-row {
+      display: grid;
+      grid-template-columns: 230px 1fr 145px;
+      align-items: center;
+      gap: 10px;
+      margin: 8px 0;
+    }
+    @media (max-width: 720px) {
+      .bar-row { grid-template-columns: 1fr; gap: 4px; }
+    }
+    .bar-lbl { font-size: 13px; font-weight: 700; }
+    .bar-track {
+      height: 22px;
+      background: var(--input);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      position: relative;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 5px;
+      transition: width 0.35s ease;
+    }
+    .bar-val { font-family: var(--mono); font-size: 13px; font-weight: 800; text-align: right; }
+
+    /* VRAM Calculator */
+    .calc-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .calc-field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      margin-bottom: 4px;
+      text-transform: uppercase;
+    }
+    .calc-field select { width: 100%; }
+    .meter-track {
+      height: 24px;
+      background: var(--input);
+      border: 1.5px solid var(--border-strong);
+      border-radius: 7px;
+      overflow: hidden;
+      margin: 8px 0;
+    }
+    .meter-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #0284c7, #22c55e);
+      transition: width 0.25s ease;
+    }
+    .meter-fill.warn { background: linear-gradient(90deg, #d97706, #f59e0b); }
+    .meter-fill.err { background: linear-gradient(90deg, #b91c1c, #ef4444); }
+
+    /* Code blocks with Copy */
+    .code-wrap { position: relative; margin: 10px 0; }
+    pre {
+      background: var(--code-bg);
+      color: var(--text);
+      border: 1.5px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      font-size: 12.8px;
+      line-height: 1.45;
+      margin: 0;
+    }
+    .copy-btn {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      background: var(--card);
+      color: var(--text);
+      border: 1.5px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 3px 9px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); }
+
+    /* Collapsible details */
+    details {
+      border: 1.5px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      background: var(--bg-2);
+      margin: 10px 0;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 800;
+      color: var(--accent);
+      font-size: 14px;
+    }
+    .footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+      margin-top: 28px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+    @media print {
+      .topnav, .copy-btn, .ctrl-bar { display: none !important; }
+      body { background: #fff; color: #000; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="topnav">
+    <div class="nav-brand">
+      <img src="brand/inkling_pascal_icon.png" alt="Inkling Pascal Icon" onerror="this.style.display='none'">
+      <span>Inkling-2-Mini Pascal sFNX</span>
+    </div>
+    <div class="nav-links">
+      <a href="#summary">Summary</a>
+      <a href="#nvdriver">nvdriver P2P</a>
+      <a href="#charts">Benchmarks</a>
+      <a href="#planner">VRAM Planner</a>
+      <a href="#explorer">20-Problem Eval</a>
+      <a href="#tracker">Eval Tracker</a>
+      <a href="#architecture">Stages 0–4B</a>
+      <a href="#endpoints">API Hooks</a>
+      <a href="#checksums">SHA-256</a>
+    </div>
+    <div class="nav-actions">
+      <span id="live-pill" class="live-pill">Static Dossier</span>
+      <button class="btn" id="theme-toggle" type="button">☀️ Light</button>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <!-- Hero -->
+    <section id="summary" class="hero">
+      <img class="hero-banner" src="brand/inkling_pascal_banner.png" alt="Inkling-2-Mini Pascal sFNX + DSpark Multi-GPU Banner" onerror="this.style.display='none'">
+      <div class="hero-body">
+        <h1>⚡ Inkling-2-Mini Pure-Pascal (<code>sm_61</code>) sFNX + DSpark — Interactive Engineering Dossier</h1>
+        <div class="hero-meta">
+          <strong>Date:</strong> December 14, 2026 &nbsp;·&nbsp;
+          <strong>Owner:</strong> Tom (<code>Hypo30285</code> / <code>Beer-Gut-Boomer</code>) &nbsp;·&nbsp;
+          <strong>Release:</strong> <code>pascal-v1.2</code> (Speed v2) &nbsp;·&nbsp;
+          <strong>Workstation:</strong> HP Z420 (Xeon E5-2697 v2 12C/24T Ivy Bridge, 128 GiB DDR3-1866 ECC <code>EDAC CE=0</code>, Dual Quadro P6000 24 GB)
+        </div>
+        <div class="link-bar">
+          <a class="link-chip accent" href="https://github.com/Hypo30285/Inkling-2-Mini-Pascal-sFNX" target="_blank" rel="noopener">🚀 GitHub Repository (MIT)</a>
+          <a class="link-chip accent" href="https://huggingface.co/Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF" target="_blank" rel="noopener">🤗 Hugging Face Pascal GGUFs (Apache 2.0)</a>
+          <a class="link-chip" href="https://github.com/nvdriver/nvdriver" target="_blank" rel="noopener">🔧 nvdriver Linux (GTX P2P)</a>
+          <a class="link-chip" href="https://github.com/nvdriver/nvdriver-windows" target="_blank" rel="noopener">🪟 nvdriver Windows (GTX P2P)</a>
+          <a class="link-chip" href="https://github.com/Hypo30285/Qwen4-35B-A3B-Pascal-GP102-sFNX-Race" target="_blank" rel="noopener">🏁 Sister Project: Qwen4-35B Race</a>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="kpi-label">GP104-Q4_1 Live Coding (:8098)</div>
+            <div class="kpi-val">103.7 tok/s</div>
+            <div class="kpi-sub">Peak <strong>145.9 tok/s</strong> · <strong>19/20 (95%)</strong> 1-shot · <strong>20/20 (100%)</strong> ≤1 repair</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">2× GTX 1080 Ti Balloon (nvdriver)</div>
+            <div class="kpi-val">106.3 tok/s</div>
+            <div class="kpi-sub">Peak <strong>109.4 tok/s</strong> · <strong>+15.9%</strong> vs stock <code>HOST_UVA</code> · 100% VRAM</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Pure Q8_0 Lossless 1-Shot</div>
+            <div class="kpi-val">20/20 (100%)</div>
+            <div class="kpi-sub"><strong>96.25 tok/s</strong> med (<strong>120.3</strong> pk) · <strong>+48.8%</strong> vs v1.1</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Pure Pascal sm_61 Static Gate</div>
+            <div class="kpi-val cyan">7,284 dp4a</div>
+            <div class="kpi-sub"><code>0</code> HMMA/FP16x2 · <code>0 B</code> spills · <code>0</code> AVX2/FMA · <code>EDAC CE=0</code></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Mandatory nvdriver Banner -->
+    <section id="nvdriver" class="section">
+      <h2>⚠️ Mandatory NVIDIA Pascal (<code>sm_61</code>) Driver &amp; <code>nvdriver</code> P2P Requirement</h2>
+      <div class="callout danger">
+        <h3>READ FIRST — Driver &amp; CUDA Toolkit Compatibility</h3>
+        <ul>
+          <li><strong>Multi-GPU GeForce GTX / Titan (<code>GTX 1070</code>, <code>1080</code>, <code>1080 Ti</code>, <code>Titan Xp</code>) MUST use <code>nvdriver</code></strong> (<a href="https://github.com/nvdriver/nvdriver" target="_blank" rel="noopener">Linux</a> / <a href="https://github.com/nvdriver/nvdriver-windows" target="_blank" rel="noopener">Windows</a>) to unlock direct BAR1 Peer-to-Peer (<code>BAR1_P2P</code>). Factory NVIDIA drivers block GeForce P2P, dropping <code>2× 1080 Ti</code> speed from <strong>106.28 tok/s</strong> down to <code>91.68 tok/s</code> (<code>-13.7%</code>).</li>
+          <li><strong>Factory NVIDIA <code>580 LTS</code></strong> is supported <strong>ONLY</strong> for <strong>Quadro / Tesla</strong> cards (<code>P4000</code>, <code>P5000</code>, <code>P6000</code>, <code>P40</code>) or single-GPU setups.</li>
+          <li><strong>Current NVIDIA drivers (<code>590+</code> / <code>R595+</code>) and CUDA <code>13.0+</code> WILL NOT WORK with Pascal (<code>sm_61</code>).</strong> Build and run with <strong>CUDA <code>12.8</code> or <code>12.9</code> (<code>&lt; 13.0</code>)</strong>.</li>
+        </ul>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Pascal Hardware Configuration</th>
+              <th>Required Driver</th>
+              <th>CUDA Toolkit</th>
+              <th>P2P Transport</th>
+              <th>Measured Impact</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Multi-GPU GeForce GTX / Titan</strong> (1070, 1080, 1080 Ti, Titan Xp)</td>
+              <td><span class="badge ok">nvdriver (REQUIRED)</span></td>
+              <td class="num">12.8 / 12.9 (&lt; 13.0)</td>
+              <td>Direct <code>BAR1_P2P</code></td>
+              <td class="num">106.28 tok/s (+15.9%)</td>
+            </tr>
+            <tr>
+              <td><strong>Multi-GPU GeForce GTX</strong> (Stock 580 LTS fallback)</td>
+              <td><span class="badge warn">Stock 580 LTS</span></td>
+              <td class="num">12.8 / 12.9</td>
+              <td><code>HOST_UVA</code> fallback</td>
+              <td class="num">91.68 tok/s (-13.7%)</td>
+            </tr>
+            <tr>
+              <td><strong>Multi-GPU Quadro / Tesla</strong> (P4000, P5000, P6000, P40)</td>
+              <td><span class="badge ok">Factory 580 LTS / nvdriver</span></td>
+              <td class="num">12.8 / 12.9 (&lt; 13.0)</td>
+              <td>Direct <code>BAR1_P2P</code></td>
+              <td>Full wire speed</td>
+            </tr>
+            <tr>
+              <td><strong>Single-GPU Pascal</strong> (any GP104 / GP102)</td>
+              <td><span class="badge ok">Factory 580 LTS / nvdriver</span></td>
+              <td class="num">12.8 / 12.9 (&lt; 13.0)</td>
+              <td>Single-card (<code>NCARD=1</code>)</td>
+              <td>No P2P needed</td>
+            </tr>
+            <tr>
+              <td><strong>Any Pascal GPU on NVIDIA 590+ or CUDA 13.0+</strong></td>
+              <td><span class="badge err">UNSUPPORTED</span></td>
+              <td>—</td>
+              <td>—</td>
+              <td>Will not compile/run</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Interactive Benchmarks Chart -->
+    <section id="charts" class="section">
+      <h2>
+        <span>📊 Interactive Throughput &amp; Speedup Visualizer</span>
+        <span class="ctrl-bar" style="margin:0">
+          <button class="btn active" type="button" data-chart="live">Live coding_eval_v1 (N=20)</button>
+          <button class="btn" type="button" data-chart="stages">Stage 0 → v1.2 Progression</button>
+          <button class="btn" type="button" data-chart="balloons">Physical VRAM Balloons</button>
+        </span>
+      </h2>
+      <div id="chart-subtitle" class="kpi-sub" style="margin-bottom:8px"></div>
+      <div id="chart-container" class="chart-box"></div>
+    </section>
+
+    <!-- Interactive Pascal VRAM Fit & Preset Planner -->
+    <section id="planner" class="section">
+      <h2>🧮 Interactive Pascal Hardware, VRAM Fit &amp; Download Planner</h2>
+      <p style="margin-top:0;color:var(--muted)">Select your Pascal GPU topology, audited quantization, context length, and KV precision to calculate per-card VRAM headroom, check <code>nvdriver</code> status, and generate the exact <code>hf download</code> &amp; launch commands.</p>
+      <div class="calc-grid">
+        <div class="calc-field">
+          <label for="p-rig">Pascal GPU Rig</label>
+          <select id="p-rig">
+            <option value="2x24_q">2× Quadro P6000 / P40 (24 GB ea · 48 GB)</option>
+            <option value="2x11_gtx" selected>2× GTX 1080 Ti (11 GB ea · 22 GB)</option>
+            <option value="2x12_gtx">2× Titan Xp (12 GB ea · 24 GB)</option>
+            <option value="4x8_gp104">4× 8 GB GP104 (1070 / 1080 / P4000 · 32 GB)</option>
+            <option value="2x8_gp104">2× 8 GB GP104 (1070 / 1080 / P4000 · 16 GB)</option>
+            <option value="2x16_q">2× Quadro P5000 (16 GB ea · 32 GB)</option>
+            <option value="1x24_q">1× Quadro P6000 / P40 (24 GB)</option>
+            <option value="1x16_q">1× Quadro P5000 (16 GB)</option>
+          </select>
+        </div>
+        <div class="calc-field">
+          <label for="p-quant">Audited Pascal GGUF Quant</label>
+          <select id="p-quant">
+            <option value="q4_1" selected>GP104-Q4_1 (14.98 GiB · Fastest · 95%→100%)</option>
+            <option value="q4_0">GP104-Q4_0 (14.52 GiB · Tightest 8 GB GP104)</option>
+            <option value="opt">P6000-Optimum (19.62 GiB · Balanced · 95%→100%)</option>
+            <option value="q8_0">Pure Q8_0 (25.91 GiB · 100% 1-Shot Lossless)</option>
+          </select>
+        </div>
+        <div class="calc-field">
+          <label for="p-ctx">Max Context Window</label>
+          <select id="p-ctx">
+            <option value="16384">16K (16,384)</option>
+            <option value="32768">32K (32,768)</option>
+            <option value="65536" selected>64K (65,536)</option>
+            <option value="131072">131K (131,072)</option>
+            <option value="262144">262K (262,144)</option>
+          </select>
+        </div>
+        <div class="calc-field">
+          <label for="p-kv">KV Cache Precision</label>
+          <select id="p-kv">
+            <option value="kv8" selected>KV8 (INT8 Per-Head — Half VRAM)</option>
+            <option value="fp16">FP16 (Full Precision KV)</option>
+          </select>
+        </div>
+      </div>
+      <div id="p-summary" style="font-family:var(--mono);font-size:13.5px;font-weight:700"></div>
+      <div class="meter-track"><div id="p-bar" class="meter-fill" style="width:70%"></div></div>
+      <div id="p-detail" style="font-size:13px;color:var(--muted);margin-bottom:12px"></div>
+      <div class="code-wrap">
+        <button class="copy-btn" type="button" data-copy="p-cmd">Copy</button>
+        <pre id="p-cmd"></pre>
+      </div>
+    </section>
+
+    <!-- Interactive 20-Problem coding_eval_v1 Explorer -->
+    <section id="explorer" class="section">
+      <h2>🔬 Interactive 20-Problem <code>coding_eval_v1</code> Explorer (Live <code>:8098</code> Speed v2)</h2>
+      <div class="ctrl-bar">
+        <label for="e-model" style="font-weight:700;font-size:13px">Model:</label>
+        <select id="e-model">
+          <option value="q4_1" selected>GP104-Q4_1 (103.7 tok/s med · 19/20 → 20/20)</option>
+          <option value="opt">P6000-Optimum (97.5 tok/s med · 19/20 → 20/20)</option>
+          <option value="q8_0">Pure Q8_0 (96.25 tok/s med · 20/20 1-shot)</option>
+        </select>
+        <label for="e-track" style="font-weight:700;font-size:13px">Track:</label>
+        <select id="e-track">
+          <option value="all">All Tracks (20)</option>
+          <option value="A_algo_py">Python Algorithms (10)</option>
+          <option value="B_sys_py">Python Systems (5)</option>
+          <option value="C_cpp17">C++17 (5)</option>
+        </select>
+        <label for="e-sort" style="font-weight:700;font-size:13px">Sort:</label>
+        <select id="e-sort">
+          <option value="pid">Problem ID (P01–P20)</option>
+          <option value="tg_desc">Decode tok/s (High → Low)</option>
+          <option value="acc_desc">DSpark Acc % (High → Low)</option>
+          <option value="tok_desc">Completion Tokens (High → Low)</option>
+        </select>
+        <input id="e-search" type="search" placeholder="Filter problem name...">
+      </div>
+      <div id="e-stats" class="kpi-sub" style="margin-bottom:8px;font-family:var(--mono);font-weight:700"></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Problem ID</th>
+              <th>Track</th>
+              <th>1-Shot</th>
+              <th>≤1 Repair</th>
+              <th>Attempts</th>
+              <th>Decode (tok/s)</th>
+              <th>Prefill (tok/s)</th>
+              <th>DSpark Acc</th>
+              <th>1st-Att Tokens</th>
+            </tr>
+          </thead>
+          <tbody id="e-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Z420 PolyStrata Eval Tracker -->
+    <section id="tracker" class="section">
+      <h2>📋 Z420 PolyStrata Eval Tracker (Rows #10, #10b, #10c)</h2>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Row</th>
+              <th>Milestone &amp; Engineering Scope</th>
+              <th><code>coding_eval_v1</code> <code>pass@1</code></th>
+              <th><code>repair ≤ 1</code></th>
+              <th>Live Med <code>pp</code></th>
+              <th>Live Med <code>tg</code> (Peak)</th>
+              <th>Audit &amp; Integrity</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="num">#10</td>
+              <td>Initial Pure-Pascal Engine + Custom GP104 <code>Q4_1</code>/<code>Q4_0</code> (<code>--no-thinking</code> baseline)</td>
+              <td><code>Q4_1</code> 11/20 · <code>Opt</code> 10/20 · <code>Q8_0</code> 10/20 · <code>Q4_0</code> 7/20</td>
+              <td>—</td>
+              <td class="num">262–351</td>
+              <td class="num">82.0–100.9 (131.8)</td>
+              <td>832/832 Gate 2 Parity, 0 spills, <code>EDAC=0</code></td>
+            </tr>
+            <tr>
+              <td class="num">#10b</td>
+              <td>Accuracy Opt: <code>sm_61</code> GPU Top-128, Leviathan/Chen <code>DSpark</code>, Split-Temp, <code>pen=0.0</code>, Budget Closer, ≤2 Self-Repair</td>
+              <td><strong>Opt 20/20 (100%)</strong> · <strong>Q4_1 18/20 (90%)</strong> · <strong>Q8_0 17/20 (85%)</strong> <em>(pen=0.5: 16/20)</em></td>
+              <td><span class="badge ok">20/20 (100%) all 3</span></td>
+              <td class="num">286–366</td>
+              <td class="num">Q4_1 77.3 · Opt 66.2 · Q8_0 64.7</td>
+              <td>65/65 (2-GPU) &amp; 56/56 (1-GPU), <code>EDAC=0</code></td>
+            </tr>
+            <tr>
+              <td class="num">#10c</td>
+              <td><strong>Speed v2 (<code>pascal-v1.2</code>, Stages 1–4B):</strong> Adaptive <code>p_cum=0.45</code>, Auto-VRAM <code>w1</code>, Graphed <code>int4</code> <code>DSpark</code>, Compact MoE (exact int32 <code>xsum</code>, <code>LPR=4/8</code>), <code>TB=8</code> Dense + Fused <code>loop_ctrl</code>, Lossless <code>VHead6p2</code></td>
+              <td><strong>Q4_1 19/20 (95%)</strong> · <strong>Opt 19/20 (95%)</strong> · <strong>Q8_0 20/20 (100%)</strong></td>
+              <td><span class="badge ok">20/20 (100%) all 3</span></td>
+              <td class="num"><strong>Q4_1 407.2</strong><br>Opt 348.1<br>Q8_0 343.4</td>
+              <td class="num"><strong>Q4_1 103.7 (145.9)</strong><br><strong>Opt 97.5 (117.8)</strong><br><strong>Q8_0 96.25 (120.3)</strong></td>
+              <td><strong>145/145</strong> (2-GPU) &amp; <strong>136/136</strong> (1-GPU), <code>dp4a=7,284</code>, <code>0</code> spills, <code>0</code> banned ISA, <code>EDAC=0</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <details>
+        <summary>Show Locked Production Method Card (pascal-v1.2)</summary>
+        <div class="tbl-wrap" style="margin-top:10px">
+          <table>
+            <tbody>
+              <tr><th>Base Model</th><td><code>thinkingmachines/Inkling-2-Mini</code> (<code>inkling2_loop</code>, <code>N_EMB=2304</code>, 24 physical → 48 virtual layers via <code>[6,18)×3</code>, 128 top-8 experts, <code>FF=1152</code>, <code>SiTU</code>, <code>AttnRes</code>, <code>SCONV_K=4</code>, <code>200,058</code> unpadded vocab, <code>30.0</code> softcap)</td></tr>
+              <tr><th>Speculative Drafter</th><td><code>dspark-Inkling-2-Mini-Z420-Q8_0.gguf</code> (<code>386 MiB</code>, 3-layer TP=<code>NCARD</code>, taps <code>[5,23,41,48]</code>, 7-step RNN Markov head, auto-VRAM <code>markov_w1</code>, <code>p_cum=0.45</code>, <code>min_drafts=1</code>, <code>dspark_graphs=true</code>)</td></tr>
+              <tr><th>LM Head &amp; Sampling</th><td>Lossless <code>6+2</code> split-plane <code>VHead6p2</code> (<code>vhead_6p2=true</code>, <code>dspark_fasthead=0</code>), GPU Top-128 + sparse penalties (<code>k_topk_rows</code>, 30 regs), exact Leviathan/Chen stochastic <code>DSpark</code> acceptance</td></tr>
+              <tr><th><code>coding_eval_v1</code> Recipe</th><td><code>reasoning_effort=medium</code>, <code>T_think=0.6</code>, <code>T_ans=0.0</code> (zero-copy greedy fast-path), <code>retry_think_T=0.9</code>, <code>top_p=0.95</code>, <code>top_k=0</code>, <code>presence_penalty=0.0</code>, <code>DRY=0.0</code>, <code>budget=24,576</code>, <code>max_tokens=32,768</code>, <code>seeds=42/43/44</code></td></tr>
+              <tr><th>Toolchain &amp; Flags</th><td>CUDA <code>12.8.93</code>, <code>-O3 --use_fast_math -gencode arch=compute_61,code=sm_61</code>, <code>-march=ivybridge -mtune=ivybridge -mavx -msse4.2 -mf16c -mno-avx2 -mno-fma</code></td></tr>
+              <tr><th>Thermals &amp; ECC</th><td>Dual Quadro P6000 <code>75–76°C</code>, <code>~81 W</code>/card, Xeon E5-2697 v2 <code>39–44°C</code>, <code>mc0/ce_count=0</code>, <code>mc1/ce_count=0</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <!-- Engineering Deep Dive -->
+    <section id="architecture" class="section">
+      <h2>🧠 Engineering Deep Dive: Closing the Speed Gap (Stages 0–4B) &amp; Honest Post-Mortem</h2>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Stage</th>
+              <th>Kernel &amp; Runtime Changes</th>
+              <th>Verified Latency / Accuracy Impact</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="num">Stage 1</td>
+              <td>Adaptive <code>DSpark</code> cumulative-probability early-stop (<code>p_cum=0.45</code>, <code>min_drafts=1</code>), online Milakov–Gimelshein full-200K <code>p_step=1/Z</code>, pre-captured <code>T=1..8</code> verify graphs, zero-copy answer greedy fast-path</td>
+              <td>Eliminates wasted low-confidence draft verification; bit-exact greedy parity</td>
+            </tr>
+            <tr>
+              <td class="num">Stage 2</td>
+              <td>Auto-VRAM <code>markov_w1</code> (<code>51.9 MiB</code> when <code>≥256 MiB</code> free; automatic host-RAM fallback on <code>2× 8 GB GP104</code>), per-card CUDA-graphed <code>DSpark</code>, pure-<code>sm_61</code> 4-pass radix Top-64 (30 regs, 1,100 B smem)</td>
+              <td>Removes host CPU stalls &amp; PCIe bottlenecks inside <code>DSpark</code> loop</td>
+            </tr>
+            <tr>
+              <td class="num">Stage 3 &amp; 3b</td>
+              <td>4-warp <code>__ballot_sync</code> active-expert MoE compaction (<code>grid.y=min(N_EXP, T*TOP_K)</code>), coalesced <code>int4</code> Split-Q8 <code>Q4_K</code>/<code>Q6_K</code> with exact int32 <code>xsum</code>, auto <code>LPR=4/8</code> <code>down</code>, <code>TB=8</code> <code>k_dense_q8s</code>, fused <code>float4</code> <code>loop_control</code></td>
+              <td><code>loop_ctrl</code> <strong>-41%</strong>; <code>Q4_K</code> error cut <strong>3.3×</strong> (<code>1.086e-5</code> vs <code>3.527e-5</code>, <code>cos=1.0000000</code>); lifted <code>GP104-Q4_1</code> <code>pass@1</code> 18→19/20</td>
+            </tr>
+            <tr>
+              <td class="num">Stage 4A</td>
+              <td>16B <code>int4</code> <code>4× __dp4a</code> <code>k_ds_gemm_q8s</code> (unrolled <code>T=1/7/8</code>, 40 regs) + <code>float4</code> <code>k_ds_res_rms_norm_q8</code></td>
+              <td><code>DSpark body</code> cut <strong>6.02 → 2.50 ms/rd</strong> (<strong>2.41×</strong> faster)</td>
+            </tr>
+            <tr>
+              <td class="num">Stage 4B</td>
+              <td>Lossless <code>6+2</code> split-plane <code>VHead6p2</code> adapted to <code>cols % 256 == 0</code> (<code>N_EMB=2304</code>, <code>0 MiB</code> extra weight VRAM) + <code>win_graphs_nohead[T]</code></td>
+              <td>Target <code>lm_head</code> <strong>1.79 → 0.83 ms</strong> (<strong>2.16×</strong>); total <code>DSpark</code> <strong>7.4 → 2.5 ms/rd</strong> (<strong>3.0×</strong>); 28/28 unit tests + 256/256 live parity (<code>max_err=0.0</code>)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout">
+        <h3>🔍 Transparent Post-Mortem: Why <code>DSpark FASTHEAD</code> Clustering Was Ruled Out (DevVault <code>mistake_id=30</code>)</h3>
+        <p style="margin:0">Spherical k-means clustering (<code>K=128..384</code>) on <code>output.weight</code> was implemented and empirically benchmarked for <code>DSpark</code>. Despite passing <code>28/28</code> lossless <code>VHead6p2</code> unit tests, enabling <code>FASTHEAD</code> inside <code>DSpark</code> collapsed <code>dspark_acc</code> from <strong>61.0% down to 17.7%–28.0%</strong> (<code>104.3 → 56.2–63.2 tok/s</code>). Unlike <code>Q4R</code>'s <code>DFlash2</code>, <code>DSpark</code> adds an RNN <code>markov_w2</code> shift <em>after</em> <code>output.weight @ h</code>, shifting winning tokens outside <code>output.weight</code> clusters. Defaulted <strong><code>dspark_fasthead = 0</code></strong> and <strong><code>vhead_6p2 = true</code></strong> across all 9 presets and all 3 Studio GUIs.</p>
+      </div>
+    </section>
+
+    <!-- Standard OpenAI & Prometheus Endpoint Hooks -->
+    <section id="endpoints" class="section">
+      <h2>🔌 Standard OpenAI-Compatible API &amp; Monitoring Endpoint Hooks (<code>http://127.0.0.1:8098/v1</code>)</h2>
+      <p style="margin-top:0;color:var(--muted)"><code>front/server.py</code> provides drop-in compatibility for <strong>OpenAI Python/JS SDKs</strong>, <strong>OpenCode</strong>, <strong>Cline</strong>, <strong>Roo Code</strong>, <strong>Continue.dev</strong>, <strong>Aider</strong>, <strong>Hermes Agent</strong>, <strong>Open WebUI</strong>, <strong>LiteLLM</strong>, <strong>LangChain</strong>, and <strong>Prometheus</strong> (with full CORS preflight and optional <code>Authorization: Bearer</code> auth).</p>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr><th>Method &amp; Path</th><th>Purpose &amp; Standard Support</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="num">POST /v1/chat/completions</td><td>OpenAI Chat Completions — SSE streaming &amp; non-streaming, OpenAI <code>tools</code>/<code>tool_calls</code>, <code>reasoning_content</code>, <code>reasoning_effort</code> (<code>none..max</code>/<code>auto</code>), split <code>think_temperature</code>/<code>answer_temperature</code>, <code>thinking_budget_tokens</code>, <code>usage</code>, <code>timings</code></td></tr>
+            <tr><td class="num">GET /v1/models</td><td>Standard OpenAI model discovery list (<code>id</code>, <code>max_context</code>, <code>effort_levels</code>)</td></tr>
+            <tr><td class="num">GET /health</td><td>Live readiness JSON (loaded model, <code>max_context</code>, <code>BAR1_P2P</code>/<code>HOST_UVA</code>, Pascal driver audit, per-GPU VRAM/Temp/Watts)</td></tr>
+            <tr><td class="num">GET /metrics</td><td>Prometheus scrape endpoint (append <code>?format=json</code> for JSON telemetry)</td></tr>
+            <tr><td class="num">GET /api/{driver-check,presets,config}</td><td>Live Pascal driver audit, preset catalog, and active engine config</td></tr>
+            <tr><td class="num">POST /api/mode</td><td>Programmatic preset switching, custom profile apply, or clean server stop</td></tr>
+            <tr><td class="num">GET / &nbsp;·&nbsp; GET /dossier</td><td>Built-in Browser Studio UI &amp; this Interactive Engineering Dossier</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="code-wrap">
+        <button class="copy-btn" type="button" data-copy="sdk-code">Copy</button>
+        <pre id="sdk-code">from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8098/v1", api_key="local")
+resp = client.chat.completions.create(
+    model="inkling-2-mini-q4_1-2x1080ti",
+    messages=[{"role": "user", "content": "Write a lock-free SPSC ring buffer in C++17."}],
+    temperature=0.0,
+    extra_body={"reasoning_effort": "medium", "think_temperature": 0.6, "answer_temperature": 0.0},
+)
+print(resp.choices[0].message.content)</pre>
+      </div>
+    </section>
+
+    <!-- SHA-256 Registry -->
+    <section id="checksums" class="section">
+      <h2>🔐 Verified SHA-256 Registry (Hugging Face GGUFs &amp; Production Binaries)</h2>
+      <h3>Published Hugging Face Pascal <code>sm_61</code> GGUF Models (<code>704/704</code> Tensors Audited)</h3>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>File</th><th>Size</th><th>Tensor Mix</th><th>Target GPUs</th><th>SHA-256</th></tr></thead>
+          <tbody>
+            <tr><td class="num">dspark-Inkling-2-Mini-Z420-Q8_0.gguf</td><td class="num">386 MiB</td><td>3-layer <code>Q8_0</code> + <code>F32</code></td><td><strong>Required for ALL setups</strong></td><td><code>88967b6b7cc558117d786204b95b712137eca6b77c0835cc18752b4b2cc0e236</code></td></tr>
+            <tr><td class="num">Inkling-2-Mini-Pascal-GP104-Q4_1.gguf</td><td class="num">14.98 GiB</td><td>24 <code>Q4_K</code> + 24 <code>Q4_1</code> + 178 <code>Q8_0</code> + 478 <code>F32</code></td><td>2× 1080 Ti (<code>nvdriver</code>), 4× 8GB, 2× P6000</td><td><code>a63d075af562e3926b68d5ca2c30bcc30046204a3c8149a8dbbb16051a791b06</code></td></tr>
+            <tr><td class="num">Inkling-2-Mini-Pascal-GP104-Q4_0.gguf</td><td class="num">14.52 GiB</td><td>24 <code>Q4_K</code> + 24 <code>Q4_0</code> + 178 <code>Q8_0</code> + 478 <code>F32</code></td><td>2× 8 GB GP104, 1× P5000 16GB</td><td><code>d7dbd977094af031b8c1610146901d095efd9292ee1c21cf9623c2fc4d1fd37e</code></td></tr>
+            <tr><td class="num">Inkling-2-Mini-P6000-Optimum.gguf</td><td class="num">19.62 GiB</td><td><code>Q8_0</code> attn/embd + <code>Q4_K</code>/<code>Q6_K</code> experts + <code>F32</code></td><td>2× or 1× Quadro P6000 / P40</td><td><code>7179f7f05bf0e1cc9eb4e4afef254937ac91aa3e77ada796dd15bbd8c825f326</code></td></tr>
+            <tr><td class="num">Inkling-2-Mini-Q8_0.gguf</td><td class="num">25.91 GiB</td><td>100% lossless <code>Q8_0</code> + <code>F32</code></td><td>2× Quadro P6000, 2× P5000</td><td><code>d57542f8aea5d7639beba5fc4ae7f584754916f63ac5d5a69328c27f652f45da</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>Production Pure-Pascal Binaries (CUDA <code>12.8.93</code> · <code>sm_61</code> Only · Ivy Bridge Host ISA)</h3>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Binary</th><th>Role</th><th>Static Audit</th><th>SHA-256</th></tr></thead>
+          <tbody>
+            <tr><td class="num">bin/sfnx-inkling</td><td><code>INK_NCARD=2</code> Engine</td><td><code>sm_61</code>, <code>dp4a=7,284</code>, <code>0</code> spills, <code>0</code> AVX2/FMA/BMI2</td><td><code>e80f99bd2f9419f2bb9ef5817dc3b77aa3f5b7971458e3f9a3efbb19b83d8f1f</code></td></tr>
+            <tr><td class="num">bin/sfnx-inkling-1gpu</td><td><code>INK_NCARD=1</code> Engine</td><td><code>sm_61</code>, <code>0</code> spills, <code>0</code> AVX2/FMA/BMI2</td><td><code>c25cf2bf3f76881967120e732789c61436d3b880650f011f42b9918929b7d441</code></td></tr>
+            <tr><td class="num">bin/ink_run</td><td><code>INK_NCARD=2</code> CLI</td><td><code>sm_61</code>, <code>dp4a=7,284</code>, <code>0</code> AVX2/FMA/BMI2</td><td><code>3ff5a6c525afe01092f3e7964339fafff3601bd49703f598bf5562425e6b7de8</code></td></tr>
+            <tr><td class="num">bin/inkling-studio</td><td>GTK3 Studio (WCAG AAA)</td><td><code>0</code> Electron/Node, <code>0</code> AVX2/FMA/BMI2</td><td><code>31b61fe1124131657caf107fcddd18cf09449fac2296a994fde79d6b2185622d</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <strong>Inkling-2-Mini-Pascal-sFNX</strong> (<code>pascal-v1.2</code>) · Engine MIT License · Audited Pascal GGUFs derived from <code>thinkingmachines/Inkling-2-Mini</code> under Apache 2.0 · Zero external CDN dependencies.
+    </footer>
+  </main>
+
+  <script>
+  (() => {
+    // 1. Embedded verified per-problem coding_eval_v1 data (from results/coding_eval_v1_speed_*.json)
+    const EVAL_DATA = {"q4_1":{"pass1":19,"rep1":20,"med_tg":103.7,"wall_s":1815.73,"tokens":176444,"rows":[{"pid":"P01_weighted_intervals","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":100.8,"pp":378.5,"acc":62.1,"tok":1407},{"pid":"P02_expr_eval","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":108.7,"pp":400.2,"acc":66.0,"tok":8914},{"pid":"P03_exact_linear_solver","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":106.5,"pp":424.8,"acc":65.5,"tok":2905},{"pid":"P04_scc_dag_longest_path","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":122.4,"pp":414.6,"acc":69.2,"tok":2214},{"pid":"P05_lru_ttl_byte_cache","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":118.7,"pp":418.0,"acc":69.9,"tok":2261},{"pid":"P06_streaming_csv_utf8","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":100.4,"pp":402.4,"acc":65.6,"tok":26402},{"pid":"P07_myers_diff_patch","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":145.9,"pp":408.5,"acc":82.1,"tok":1781},{"pid":"P08_polygon_clip_area","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":109.8,"pp":406.9,"acc":64.4,"tok":3484},{"pid":"P09_ieee754_fp16_codec","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":95.2,"pp":416.5,"acc":57.0,"tok":15957},{"pid":"P10_semver_resolver","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":98.1,"pp":405.1,"acc":62.1,"tok":8851},{"pid":"P11_fix_bounded_pq","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":125.8,"pp":410.7,"acc":75.0,"tok":1319},{"pid":"P12_gitignore_glob","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":99.7,"pp":408.9,"acc":65.5,"tok":26308},{"pid":"P13_binary_tlv_decoder","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":108.0,"pp":407.2,"acc":66.6,"tok":3567},{"pid":"P14_sql_window_engine","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":103.4,"pp":405.3,"acc":64.2,"tok":6047},{"pid":"P15_hybrid_rate_limiter","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":102.1,"pp":407.5,"acc":65.4,"tok":5392},{"pid":"P16_cpp_spsc_ring","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":104.0,"pp":406.7,"acc":62.2,"tok":1155},{"pid":"P17_cpp_quant_dot","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":133.5,"pp":407.0,"acc":79.0,"tok":2986},{"pid":"P18_cpp_aligned_arena","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":95.6,"pp":407.1,"acc":60.6,"tok":5244},{"pid":"P19_cpp_fix_interval_set","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":96.6,"pp":400.4,"acc":61.5,"tok":17853},{"pid":"P20_cpp_aho_corasick","track":"C_cpp17","p1":false,"r1":true,"att":2,"tg":93.7,"pp":413.1,"acc":60.3,"tok":12497}]},"opt":{"pass1":19,"rep1":20,"med_tg":97.5,"wall_s":2047.87,"tokens":191097,"rows":[{"pid":"P01_weighted_intervals","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":92.1,"pp":354.8,"acc":63.9,"tok":17347},{"pid":"P02_expr_eval","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":99.8,"pp":350.5,"acc":67.6,"tok":7296},{"pid":"P03_exact_linear_solver","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":90.2,"pp":341.4,"acc":62.0,"tok":2601},{"pid":"P04_scc_dag_longest_path","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":110.4,"pp":361.1,"acc":72.1,"tok":3115},{"pid":"P05_lru_ttl_byte_cache","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":108.8,"pp":337.9,"acc":72.1,"tok":2520},{"pid":"P06_streaming_csv_utf8","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":93.1,"pp":352.7,"acc":65.0,"tok":13454},{"pid":"P07_myers_diff_patch","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":100.3,"pp":352.0,"acc":67.4,"tok":2786},{"pid":"P08_polygon_clip_area","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":105.8,"pp":350.4,"acc":68.4,"tok":4048},{"pid":"P09_ieee754_fp16_codec","track":"A_algo_py","p1":false,"r1":true,"att":2,"tg":95.2,"pp":348.9,"acc":64.2,"tok":25330},{"pid":"P10_semver_resolver","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":87.7,"pp":347.3,"acc":62.0,"tok":15043},{"pid":"P11_fix_bounded_pq","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":95.6,"pp":350.6,"acc":69.9,"tok":1754},{"pid":"P12_gitignore_glob","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":93.9,"pp":338.0,"acc":65.2,"tok":26620},{"pid":"P13_binary_tlv_decoder","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":102.2,"pp":354.3,"acc":71.3,"tok":5176},{"pid":"P14_sql_window_engine","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":100.7,"pp":342.9,"acc":69.4,"tok":5631},{"pid":"P15_hybrid_rate_limiter","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":99.4,"pp":334.6,"acc":69.0,"tok":3005},{"pid":"P16_cpp_spsc_ring","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":93.1,"pp":345.1,"acc":65.1,"tok":1734},{"pid":"P17_cpp_quant_dot","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":117.8,"pp":336.7,"acc":76.0,"tok":2441},{"pid":"P18_cpp_aligned_arena","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":88.3,"pp":342.2,"acc":61.3,"tok":5425},{"pid":"P19_cpp_fix_interval_set","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":106.8,"pp":345.3,"acc":75.5,"tok":25015},{"pid":"P20_cpp_aho_corasick","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":87.2,"pp":350.2,"acc":59.6,"tok":8935}]},"q8_0":{"pass1":20,"rep1":20,"med_tg":96.25,"wall_s":1580.2,"tokens":143539,"rows":[{"pid":"P01_weighted_intervals","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":87.5,"pp":323.3,"acc":57.1,"tok":1951},{"pid":"P02_expr_eval","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":98.4,"pp":353.6,"acc":67.4,"tok":11341},{"pid":"P03_exact_linear_solver","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":95.9,"pp":344.2,"acc":64.5,"tok":1763},{"pid":"P04_scc_dag_longest_path","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":112.9,"pp":343.3,"acc":71.9,"tok":2231},{"pid":"P05_lru_ttl_byte_cache","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":105.3,"pp":340.3,"acc":71.4,"tok":2409},{"pid":"P06_streaming_csv_utf8","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":97.0,"pp":351.6,"acc":70.6,"tok":25689},{"pid":"P07_myers_diff_patch","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":103.4,"pp":353.9,"acc":68.9,"tok":2707},{"pid":"P08_polygon_clip_area","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":98.5,"pp":343.4,"acc":66.3,"tok":2711},{"pid":"P09_ieee754_fp16_codec","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":87.4,"pp":348.8,"acc":59.0,"tok":25574},{"pid":"P10_semver_resolver","track":"A_algo_py","p1":true,"r1":true,"att":1,"tg":86.2,"pp":347.7,"acc":61.7,"tok":10000},{"pid":"P11_fix_bounded_pq","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":106.2,"pp":342.1,"acc":73.3,"tok":953},{"pid":"P12_gitignore_glob","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":89.8,"pp":351.3,"acc":64.1,"tok":19249},{"pid":"P13_binary_tlv_decoder","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":96.6,"pp":342.6,"acc":65.1,"tok":4998},{"pid":"P14_sql_window_engine","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":94.5,"pp":338.1,"acc":64.6,"tok":6226},{"pid":"P15_hybrid_rate_limiter","track":"B_sys_py","p1":true,"r1":true,"att":1,"tg":94.9,"pp":335.1,"acc":66.3,"tok":4897},{"pid":"P16_cpp_spsc_ring","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":103.6,"pp":335.6,"acc":70.9,"tok":2422},{"pid":"P17_cpp_quant_dot","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":120.3,"pp":342.0,"acc":74.9,"tok":1786},{"pid":"P18_cpp_aligned_arena","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":89.2,"pp":347.4,"acc":60.5,"tok":2963},{"pid":"P19_cpp_fix_interval_set","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":86.2,"pp":340.2,"acc":57.4,"tok":4098},{"pid":"P20_cpp_aho_corasick","track":"C_cpp17","p1":true,"r1":true,"att":1,"tg":90.4,"pp":350.9,"acc":63.3,"tok":9571}]}};
+
+    // 2. Theme Toggle (High-Contrast Dark / Light)
+    const themeBtn = document.getElementById("theme-toggle");
+    function setLight(isLight) {
+      document.body.classList.toggle("light", isLight);
+      themeBtn.textContent = isLight ? "🌙 Dark" : "☀️ Light";
+      try { localStorage.setItem("inkling_dossier_theme", isLight ? "light" : "dark"); } catch (_) {}
+    }
+    try { if (localStorage.getItem("inkling_dossier_theme") === "light") setLight(true); } catch (_) {}
+    themeBtn.addEventListener("click", () => setLight(!document.body.classList.contains("light")));
+
+    // 3. Interactive Throughput Charts
+    const CHARTS = {
+      live: {
+        sub: "Live OpenAI :8098 coding_eval_v1 (N=20 execution-verified, T_think=0.6/T_ans=0.0, pen=0.0, DRY=0.0, EDAC CE=0)",
+        max: 150,
+        bars: [
+          { lbl: "GP104-Q4_1 (Peak)", val: 145.9, text: "145.9 tok/s (pk)", color: "#22c55e" },
+          { lbl: "GP104-Q4_1 (Median · 19/20→20/20)", val: 103.7, text: "103.7 tok/s (+34.2%)", color: "#0284c7" },
+          { lbl: "P6000-Optimum (Peak)", val: 117.8, text: "117.8 tok/s (pk)", color: "#38bdf8" },
+          { lbl: "P6000-Optimum (Median · 19/20→20/20)", val: 97.5, text: "97.5 tok/s (+47.3%)", color: "#0ea5e9" },
+          { lbl: "Pure Q8_0 (Peak)", val: 120.3, text: "120.3 tok/s (pk)", color: "#a855f7" },
+          { lbl: "Pure Q8_0 (Median · 20/20 1-shot)", val: 96.25, text: "96.25 tok/s (+48.8%)", color: "#9333ea" },
+          { lbl: "Ref: llama.cpp-upstream (P6000-Opt)", val: 25.57, text: "25.57 tok/s (3.8× slower)", color: "#64748b" },
+        ],
+      },
+      stages: {
+        sub: "Controlled Stage-by-Stage Progression (real_coding_prompt 256 tok N=3 medians + Stage 4B 2× 1080 Ti Balloon)",
+        max: 115,
+        bars: [
+          { lbl: "Stage 0 Baseline · Pure Q8_0", val: 51.33, text: "51.33 tok/s", color: "#64748b" },
+          { lbl: "Stage 0 Baseline · P6000-Opt", val: 56.68, text: "56.68 tok/s", color: "#64748b" },
+          { lbl: "Stage 0 Baseline · GP104-Q4_1", val: 66.53, text: "66.53 tok/s", color: "#64748b" },
+          { lbl: "Stages 1–3b · Pure Q8_0", val: 88.20, text: "88.20 tok/s (+71.8%)", color: "#9333ea" },
+          { lbl: "Stages 1–3b · GP104-Q4_1", val: 89.96, text: "89.96 tok/s (+35.2%)", color: "#0284c7" },
+          { lbl: "Stage 4A (int4 DSpark) · Pure Q8_0", val: 103.10, text: "103.10 tok/s (+100.9%)", color: "#a855f7" },
+          { lbl: "Stage 4A (int4 DSpark) · GP104-Q4_1", val: 104.35, text: "104.35 tok/s (+56.8%)", color: "#0ea5e9" },
+          { lbl: "Stage 4B (VHead6p2) · 2× 1080 Ti", val: 106.28, text: "106.28 tok/s (109.4 pk)", color: "#22c55e" },
+        ],
+      },
+      balloons: {
+        sub: "Physical cudaMalloc VRAM Balloons (bin/vram_balloon) proving nvdriver BAR1_P2P vs stock HOST_UVA & 8 GB GP104 CLOCK",
+        max: 115,
+        bars: [
+          { lbl: "2× 11 GB 1080 Ti · BAR1_P2P (nvdriver)", val: 106.28, text: "106.28 tok/s (+15.9%)", color: "#22c55e" },
+          { lbl: "2× 11 GB 1080 Ti · HOST_UVA (Stock)", val: 91.68, text: "91.68 tok/s (-13.7%)", color: "#f59e0b" },
+          { lbl: "2× 8 GB GP104 · BAR1_P2P (CLOCK 87%)", val: 94.50, text: "94.50 tok/s (0 OOM)", color: "#0ea5e9" },
+          { lbl: "2× 16 GB P5000 · Pure Q8_0 (v1.0)", val: 62.07, text: "62.07 tok/s (100% VRAM)", color: "#a855f7" },
+          { lbl: "1× 16 GB P5000 · GP104-Q4_0 (v1.0)", val: 59.88, text: "59.88 tok/s (NCARD=1)", color: "#38bdf8" },
+          { lbl: "1× 24 GB P6000 · GP104-Q4_0 (v1.0)", val: 56.69, text: "56.69 tok/s (NCARD=1)", color: "#0284c7" },
+        ],
+      },
+    };
+
+    function renderChart(key) {
+      const c = CHARTS[key];
+      document.getElementById("chart-subtitle").textContent = c.sub;
+      const box = document.getElementById("chart-container");
+      box.innerHTML = c.bars.map(b => {
+        const pct = Math.min(100, (b.val / c.max) * 100).toFixed(1);
+        return `<div class="bar-row">
+          <div class="bar-lbl">${b.lbl}</div>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${b.color}"></div></div>
+          <div class="bar-val">${b.text}</div>
+        </div>`;
+      }).join("");
+    }
+    document.querySelectorAll("[data-chart]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-chart]").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        renderChart(btn.dataset.chart);
+      });
+    });
+    renderChart("live");
+
+    // 4. Interactive Pascal VRAM Fit & Download Planner
+    const RIGS = {
+      "2x24_q":    { ncard: 2, vram: 24576, res: 1536, gtx: false, name: "2× Quadro P6000 / P40" },
+      "2x11_gtx":  { ncard: 2, vram: 11264, res: 1024, gtx: true,  name: "2× GTX 1080 Ti" },
+      "2x12_gtx":  { ncard: 2, vram: 12288, res: 1024, gtx: true,  name: "2× Titan Xp" },
+      "4x8_gp104": { ncard: 4, vram: 8192,  res: 768,  gtx: true,  name: "4× 8 GB GP104" },
+      "2x8_gp104": { ncard: 2, vram: 8192,  res: 1024, gtx: true,  name: "2× 8 GB GP104" },
+      "2x16_q":    { ncard: 2, vram: 16384, res: 1024, gtx: false, name: "2× Quadro P5000" },
+      "1x24_q":    { ncard: 1, vram: 24576, res: 1536, gtx: false, name: "1× Quadro P6000 / P40" },
+      "1x16_q":    { ncard: 1, vram: 16384, res: 1024, gtx: false, name: "1× Quadro P5000" },
+    };
+    const QUANTS = {
+      "q4_1": { gib: 14.98, file: "Inkling-2-Mini-Pascal-GP104-Q4_1.gguf" },
+      "q4_0": { gib: 14.52, file: "Inkling-2-Mini-Pascal-GP104-Q4_0.gguf" },
+      "opt":  { gib: 19.62, file: "Inkling-2-Mini-P6000-Optimum.gguf" },
+      "q8_0": { gib: 25.91, file: "Inkling-2-Mini-Q8_0.gguf" },
+    };
+
+    function updatePlanner() {
+      const rigKey = document.getElementById("p-rig").value;
+      const qKey = document.getElementById("p-quant").value;
+      const ctx = parseInt(document.getElementById("p-ctx").value, 10);
+      const kv8 = document.getElementById("p-kv").value === "kv8";
+      const rig = RIGS[rigKey];
+      const q = QUANTS[qKey];
+
+      // Mirror gui/inkling_studio.cpp compute_vram_fit() physics
+      const tokEmbdGib = 0.46; // host RAM (0 MiB VRAM)
+      const weightsCardMib = Math.round(((q.gib - tokEmbdGib) * 1024) / rig.ncard);
+      const kvMib = Math.round((kv8 ? 2088 : 4177) * (ctx / 262144) * (2 / rig.ncard));
+      const dsparkMib = Math.round(386 / rig.ncard + 20);
+      const workMib = 340;
+      const totalMib = weightsCardMib + kvMib + dsparkMib + workMib;
+      const availMib = rig.vram - rig.res;
+      const pct = Math.min(100, (totalMib / rig.vram) * 100);
+      const freeAfter = rig.vram - totalMib;
+
+      let mode = "100% VRAM Resident";
+      let cls = "";
+      let w1Note = "auto-VRAM markov_w1 (51.9 MiB)";
+      if (totalMib <= availMib) {
+        if (freeAfter - rig.res < 256) w1Note = "host-RAM markov_w1 (0 MiB)";
+      } else if (totalMib - availMib <= weightsCardMib * 0.45) {
+        mode = "Dynamic CLOCK ExpertCache";
+        cls = "warn";
+        w1Note = "auto host-RAM markov_w1 (0 MiB)";
+      } else {
+        mode = "Exceeds VRAM — pick smaller quant, KV8, or lower context";
+        cls = "err";
+        w1Note = "host-RAM markov_w1";
+      }
+
+      const preset =
+        rigKey === "2x24_q" ? (qKey === "q8_0" ? "2xp6000-q8_0" : qKey === "q4_1" ? "2xp6000-q4_1" : "2xp6000-opt") :
+        (rigKey === "2x11_gtx" || rigKey === "2x12_gtx") ? "2x1080ti-q4_1" :
+        rigKey === "4x8_gp104" ? "4x8gb-gp104-q4_1" :
+        rigKey === "2x8_gp104" ? "2x8gb-gp104-q4_0" :
+        rigKey === "2x16_q" ? "2xp5000-q8_0" :
+        rigKey === "1x24_q" ? "1xp6000-opt" : "1xp5000-q4_0";
+
+      const drvReq = (rig.gtx && rig.ncard > 1)
+        ? "⚠️ MANDATORY: Install nvdriver (Linux/Windows) for direct BAR1 P2P!"
+        : "OK with Factory NVIDIA 580 LTS or nvdriver (CUDA 12.8/12.9 < 13.0).";
+
+      document.getElementById("p-summary").textContent =
+        `${rig.name}: ~${totalMib} / ${rig.vram} MiB per card (${pct.toFixed(0)}%) — ${mode}`;
+      const bar = document.getElementById("p-bar");
+      bar.style.width = `${pct.toFixed(1)}%`;
+      bar.className = "meter-fill " + cls;
+      document.getElementById("p-detail").textContent =
+        `Per-card: Weights ~${weightsCardMib} MiB | KV (${kv8 ? "KV8" : "FP16"} ${ctx/1024}K) ~${kvMib} MiB | DSpark ~${dsparkMib} MiB | Work ${workMib} MiB | ${w1Note} | ${drvReq}`;
+
+      document.getElementById("p-cmd").textContent =
+`# 1. Download ${q.file} + required DSpark drafter from Hugging Face:
+hf download Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF \\
+  ${q.file} \\
+  dspark-Inkling-2-Mini-Z420-Q8_0.gguf \\
+  SHA256SUMS \\
+  --local-dir models/Inkling-2-Mini
+
+# 2. Build for INK_NCARD=${rig.ncard} & verify SHA-256:
+./build_pascal.sh --ncard=${rig.ncard} --with-gui
+(cd models/Inkling-2-Mini && sha256sum -c --ignore-missing SHA256SUMS)
+
+# 3. Launch server & Studio on http://127.0.0.1:8098:
+./serve/inkling_ctl.sh --switch ${preset}`;
+    }
+    ["p-rig", "p-quant", "p-ctx", "p-kv"].forEach(id =>
+      document.getElementById(id).addEventListener("change", updatePlanner)
+    );
+    updatePlanner();
+
+    // 5. Interactive 20-Problem coding_eval_v1 Explorer
+    const TRACK_LABEL = {
+      A_algo_py: "Python Algo",
+      B_sys_py: "Python Sys",
+      C_cpp17: "C++17",
+    };
+    function renderEval() {
+      const mKey = document.getElementById("e-model").value;
+      const track = document.getElementById("e-track").value;
+      const sort = document.getElementById("e-sort").value;
+      const q = document.getElementById("e-search").value.trim().toLowerCase();
+      const ds = EVAL_DATA[mKey];
+      let rows = ds.rows.filter(r =>
+        (track === "all" || r.track === track) &&
+        (!q || r.pid.toLowerCase().includes(q))
+      );
+      if (sort === "tg_desc") rows.sort((a, b) => b.tg - a.tg);
+      else if (sort === "acc_desc") rows.sort((a, b) => b.acc - a.acc);
+      else if (sort === "tok_desc") rows.sort((a, b) => b.tok - a.tok);
+      else rows.sort((a, b) => a.pid.localeCompare(b.pid));
+
+      const over100 = rows.filter(r => r.tg >= 100.0).length;
+      const p1Cnt = rows.filter(r => r.p1).length;
+      const r1Cnt = rows.filter(r => r.r1).length;
+      document.getElementById("e-stats").textContent =
+        `Showing ${rows.length}/20 problems | pass@1: ${p1Cnt}/${rows.length} | repair≤1: ${r1Cnt}/${rows.length} | ≥100 tok/s: ${over100}/${rows.length} | Suite Median: ${ds.med_tg} tok/s | Total Tokens: ${ds.tokens.toLocaleString()} (${ds.wall_s}s wall)`;
+
+      document.getElementById("e-tbody").innerHTML = rows.map(r => `<tr>
+        <td class="num">${r.pid}</td>
+        <td><span class="badge info">${TRACK_LABEL[r.track] || r.track}</span></td>
+        <td>${r.p1 ? '<span class="badge ok">PASS</span>' : '<span class="badge warn">RETRY</span>'}</td>
+        <td>${r.r1 ? '<span class="badge ok">PASS</span>' : '<span class="badge err">FAIL</span>'}</td>
+        <td class="num">${r.att}</td>
+        <td class="num" style="color:${r.tg >= 100 ? 'var(--green)' : 'var(--text)'}">${r.tg.toFixed(1)}</td>
+        <td class="num">${r.pp.toFixed(1)}</td>
+        <td class="num">${r.acc.toFixed(1)}%</td>
+        <td class="num">${r.tok.toLocaleString()}</td>
+      </tr>`).join("");
+    }
+    ["e-model", "e-track", "e-sort"].forEach(id =>
+      document.getElementById(id).addEventListener("change", renderEval)
+    );
+    document.getElementById("e-search").addEventListener("input", renderEval);
+    renderEval();
+
+    // 6. One-Click Copy Buttons
+    document.querySelectorAll("[data-copy]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const el = document.getElementById(btn.dataset.copy);
+        if (!el) return;
+        const text = el.textContent;
+        const done = () => {
+          const orig = btn.textContent;
+          btn.textContent = "Copied!";
+          setTimeout(() => { btn.textContent = orig; }, 1400);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done).catch(() => {});
+        }
+      });
+    });
+
+    // 7. Progressive Live Telemetry Badge (when served from front/server.py on :8098/dossier)
+    if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+      const pill = document.getElementById("live-pill");
+      fetch("/health").then(r => r.ok ? r.json() : null).then(d => {
+        if (!d || !d.model) return;
+        pill.classList.add("online");
+        pill.textContent = `LIVE :${d.port || 8098} · ${d.model} · ${d.transport || "BAR1"}`;
+      }).catch(() => {});
+    }
+  })();
+  </script>
+</body>
+</html>

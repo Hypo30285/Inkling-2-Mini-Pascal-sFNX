@@ -3,6 +3,7 @@
 **Date:** December 14, 2026 · **Owner:** Tom (`Hypo30285` / `Beer-Gut-Boomer`) · **Workstation:** HP Z420 (`Intel Xeon E5-2697 v2` `12C/24T` Ivy Bridge-EP `AVX1+F16C`, `128 GiB` DDR3-1866 ECC [`EDAC CE = 0`], Dual `NVIDIA Quadro P6000 24 GB` Pascal `GP102 sm_61`, `Samsung SSD 9100 PRO 2TB` + `8 TB WD HDD` SHA-256 Master Mirror)
 **GitHub Repository:** https://github.com/Hypo30285/Inkling-2-Mini-Pascal-sFNX (`pascal-v1.2`)
 **Hugging Face Models (Apache 2.0):** https://huggingface.co/Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF (`Q4_1`, `Q4_0`, `P6000-Optimum`, `Pure Q8_0`, `DSpark Q8_0`)
+**Interactive HTML Version:** [`INKLING2_PASCAL_ENGINEERING_DOSSIER.html`](INKLING2_PASCAL_ENGINEERING_DOSSIER.html) *(interactive charts, Pascal VRAM/download calculator, 20-problem `coding_eval_v1` explorer, Dark/Light high-contrast toggle; also served live at `http://127.0.0.1:8098/dossier`)*
 
 ---
 

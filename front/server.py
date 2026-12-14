@@ -825,6 +825,31 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
                 self._send_text(404, "Browser Studio UI not found (front/web/index.html)")
             return
 
+        if path in ("/dossier", "/dossier.html"):
+            d_path = os.path.join(REPO_ROOT, "docs", "INKLING2_PASCAL_ENGINEERING_DOSSIER.html")
+            if os.path.isfile(d_path):
+                with open(d_path, "r", encoding="utf-8") as f:
+                    self._send_text(200, f.read(), "text/html; charset=utf-8")
+            else:
+                self._send_text(404, "Interactive Engineering Dossier not found")
+            return
+
+        if path in ("/brand/inkling_pascal_banner.png", "/brand/inkling_pascal_icon.png"):
+            img_name = os.path.basename(path)
+            img_path = os.path.join(REPO_ROOT, "docs", "brand", img_name)
+            if os.path.isfile(img_path):
+                with open(img_path, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self._send_cors_headers()
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self._send_text(404, "Brand artwork not found")
+            return
+
         if path == "/health":
             gpus = query_nvidia_gpus()
             audit = detect_pascal_driver_audit(gpus)
