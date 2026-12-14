@@ -1,0 +1,167 @@
+{
+  "timestamp": "2026-12-14T05:18:06-0500",
+  "test_c_1xp6000": [
+    {
+      "runs": 3,
+      "pp_tps_med": 176.56,
+      "tg_tps_med": 36.55,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "21566/24434 MiB",
+      "residency": "100% VRAM (17.92 GiB/card, min free headroom >= 2.64 GiB)",
+      "label": "1xP6000 P6000-Opt pp512 (32K KV8)",
+      "model": "P6000-Optimum",
+      "ok": true,
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 47, 18.95",
+          "1, Quadro P6000, 765, 23671, 61, 74.67"
+        ],
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 152.79,
+      "tg_tps_med": 40.02,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "21562/24434 MiB",
+      "residency": "100% VRAM (17.92 GiB/card, min free headroom >= 2.64 GiB)",
+      "label": "1xP6000 P6000-Opt plain (32K KV8)",
+      "model": "P6000-Optimum",
+      "ok": true,
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 46, 18.86",
+          "1, Quadro P6000, 765, 23671, 62, 76.68"
+        ],
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 152.65,
+      "tg_tps_med": 46.71,
+      "dspark_acc_med": 46.67,
+      "ds_ms_med": 14.1,
+      "ver_ms_med": 76.3,
+      "vram_str": "22144/24434 MiB",
+      "residency": "100% VRAM (17.92 GiB/card, min free headroom >= 2.63 GiB)",
+      "label": "1xP6000 P6000-Opt + DSpark (32K KV8)",
+      "model": "P6000-Optimum",
+      "ok": true,
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 45, 18.57",
+          "1, Quadro P6000, 765, 23671, 64, 77.51"
+        ],
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 230.03,
+      "tg_tps_med": 41.28,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "17498/24434 MiB",
+      "residency": "100% VRAM (13.29 GiB/card, min free headroom >= 7.26 GiB)",
+      "label": "1xP6000 GP104-Q4_1 pp512 (32K)",
+      "model": "GP104-Q4_1",
+      "ok": true,
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 44, 18.57",
+          "1, Quadro P6000, 765, 23671, 65, 76.84"
+        ],
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 194.41,
+      "tg_tps_med": 44.32,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "17498/24434 MiB",
+      "residency": "100% VRAM (13.29 GiB/card, min free headroom >= 7.26 GiB)",
+      "label": "1xP6000 GP104-Q4_1 plain (32K)",
+      "model": "GP104-Q4_1",
+      "ok": true,
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 44, 18.66",
+          "1, Quadro P6000, 765, 23671, 64, 76.46"
+        ],
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 192.33,
+      "tg_tps_med": 47.83,
+      "dspark_acc_med": 37.96,
+      "ds_ms_med": 14.2,
+      "ver_ms_med": 61.6,
+      "vram_str": "18080/24434 MiB",
+      "residency": "100% VRAM (13.29 GiB/card, min free headroom >= 7.26 GiB)",
+      "label": "1xP6000 GP104-Q4_1 + DSpark (32K)",
+      "model": "GP104-Q4_1",
+      "ok": true,
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 44, 18.37",
+          "1, Quadro P6000, 765, 23671, 65, 76.93"
+        ],
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 188.55,
+      "tg_tps_med": 56.69,
+      "dspark_acc_med": 48.77,
+      "ds_ms_med": 14.2,
+      "ver_ms_med": 62.9,
+      "vram_str": "17600/24434 MiB",
+      "residency": "100% VRAM (12.81 GiB/card, min free headroom >= 7.73 GiB)",
+      "label": "1xP6000 GP104-Q4_0 + DSpark (32K)",
+      "model": "GP104-Q4_0",
+      "ok": true,
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 43, 18.47",
+          "1, Quadro P6000, 765, 23671, 65, 77.60"
+        ],
+        "edac_ce": 0
+      }
+    }
+  ],
+  "test_d_1xp5000": [
+    {
+      "runs": 3,
+      "pp_tps_med": 193.91,
+      "tg_tps_med": 59.88,
+      "dspark_acc_med": 50.51,
+      "ds_ms_med": 14.1,
+      "ver_ms_med": 61.5,
+      "vram_str": "23892/24434 MiB",
+      "residency": "100% VRAM (12.81 GiB/card, min free headroom >= 1.13 GiB)",
+      "label": "1x16GB P5000: GP104-Q4_0 + KV8 + DSpark (16K)",
+      "model": "GP104-Q4_0",
+      "ok": true,
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 43, 18.47",
+          "1, Quadro P6000, 8051, 16385, 65, 78.35"
+        ],
+        "edac_ce": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,766 @@
+{
+  "timestamp": "2026-12-14T05:07:47-0500",
+  "telem_start": {
+    "gpus": [
+      "0, Quadro P6000, 2176, 22261, 49, 19.05",
+      "1, Quadro P6000, 803, 23633, 55, 67.02"
+    ],
+    "cpu_pkg_c": 40.0,
+    "edac_ce": 0
+  },
+  "test_b_2xp6000": [
+    {
+      "runs": 3,
+      "pp_tps_med": 285.56,
+      "tg_tps_med": 51.81,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "16360/24436 MiB 14992/24433 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 16.081 us, 4.07537 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (12.10 GiB/card, min free headroom >= 7.71 GiB)",
+      "load_s": 15.2,
+      "runs_lines": [
+        "run 1/3: pp=512 tok (285.15 tok/s) | tg=32 tok (48.23 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 2/3: pp=512 tok (285.56 tok/s) | tg=32 tok (52.00 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 3/3: pp=512 tok (305.73 tok/s) | tg=32 tok (51.81 tok/s) | dspark_acc=0.00% (rounds=0)"
+      ],
+      "label": "Q8_0 pp512 (32K)",
+      "model": "Q8_0",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/storage_8tb_linux/models/gguf/Inkling-2-Mini-Q8_0/Inkling-2-Mini-Q8_0.gguf --gen 32 --runs 3 --bench-pp 512 --max-ctx 32768",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 61, 72.74",
+          "1, Quadro P6000, 805, 23631, 59, 74.35"
+        ],
+        "cpu_pkg_c": 42.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 241.36,
+      "tg_tps_med": 54.73,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "16360/24436 MiB 14947/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 15.92 us, 4.11658 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (12.10 GiB/card, min free headroom >= 7.71 GiB)",
+      "load_s": 15.25,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (241.36 tok/s) | tg=128 tok (54.85 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 2/3: pp=52 tok (240.93 tok/s) | tg=128 tok (54.73 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 3/3: pp=52 tok (242.32 tok/s) | tg=128 tok (54.57 tok/s) | dspark_acc=0.00% (rounds=0)"
+      ],
+      "label": "Q8_0 plain (32K)",
+      "model": "Q8_0",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/storage_8tb_linux/models/gguf/Inkling-2-Mini-Q8_0/Inkling-2-Mini-Q8_0.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 62, 72.81",
+          "1, Quadro P6000, 762, 23674, 60, 75.36"
+        ],
+        "cpu_pkg_c": 41.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 235.78,
+      "tg_tps_med": 54.69,
+      "dspark_acc_med": 33.83,
+      "ds_ms_med": 7.7,
+      "ver_ms_med": 53.2,
+      "vram_str": "16690/24436 MiB 15277/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 15.942 us, 4.1109 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (12.10 GiB/card, min free headroom >= 7.71 GiB)",
+      "load_s": 15.61,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (240.91 tok/s) | tg=128 tok (54.69 tok/s) | dspark_acc=33.83% (rounds=38, ds=7.8ms/rd, ver=53.2ms/rd)",
+        "run 2/3: pp=52 tok (235.78 tok/s) | tg=128 tok (54.04 tok/s) | dspark_acc=33.83% (rounds=38, ds=7.7ms/rd, ver=53.9ms/rd)",
+        "run 3/3: pp=52 tok (234.93 tok/s) | tg=128 tok (54.83 tok/s) | dspark_acc=33.83% (rounds=38, ds=7.6ms/rd, ver=53.1ms/rd)"
+      ],
+      "label": "Q8_0 + DSpark (32K)",
+      "model": "Q8_0",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/storage_8tb_linux/models/gguf/Inkling-2-Mini-Q8_0/Inkling-2-Mini-Q8_0.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 64, 73.68",
+          "1, Quadro P6000, 762, 23674, 61, 75.73"
+        ],
+        "cpu_pkg_c": 42.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 239.11,
+      "tg_tps_med": 54.48,
+      "dspark_acc_med": 33.83,
+      "ds_ms_med": 7.7,
+      "ver_ms_med": 53.4,
+      "vram_str": "18418/24436 MiB 17005/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 16.211 us, 4.04269 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (12.10 GiB/card, min free headroom >= 7.71 GiB)",
+      "load_s": 15.21,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (228.70 tok/s) | tg=128 tok (54.20 tok/s) | dspark_acc=33.83% (rounds=38, ds=7.8ms/rd, ver=53.7ms/rd)",
+        "run 2/3: pp=52 tok (239.11 tok/s) | tg=128 tok (54.54 tok/s) | dspark_acc=33.83% (rounds=38, ds=7.7ms/rd, ver=53.4ms/rd)",
+        "run 3/3: pp=52 tok (245.76 tok/s) | tg=128 tok (54.48 tok/s) | dspark_acc=33.83% (rounds=38, ds=7.7ms/rd, ver=53.4ms/rd)"
+      ],
+      "label": "Q8_0 + DSpark (131K)",
+      "model": "Q8_0",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/storage_8tb_linux/models/gguf/Inkling-2-Mini-Q8_0/Inkling-2-Mini-Q8_0.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 131072 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 65, 74.16",
+          "1, Quadro P6000, 762, 23674, 62, 75.68"
+        ],
+        "cpu_pkg_c": 44.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 169.86,
+      "tg_tps_med": 36.56,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "14338/24436 MiB 12925/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 16.033 us, 4.08757 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (10.26 GiB/card, min free headroom >= 9.65 GiB)",
+      "load_s": 12.72,
+      "runs_lines": [
+        "run 1/3: pp=512 tok (169.62 tok/s) | tg=32 tok (36.56 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 2/3: pp=512 tok (169.94 tok/s) | tg=32 tok (36.19 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 3/3: pp=512 tok (169.86 tok/s) | tg=32 tok (36.93 tok/s) | dspark_acc=0.00% (rounds=0)"
+      ],
+      "label": "Q6_K pp512 (32K)",
+      "model": "Q6_K",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Q6_K.gguf --gen 32 --runs 3 --bench-pp 512 --max-ctx 32768",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 66, 74.64",
+          "1, Quadro P6000, 762, 23674, 63, 76.25"
+        ],
+        "cpu_pkg_c": 42.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 151.63,
+      "tg_tps_med": 38.44,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "14338/24436 MiB 12925/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 16.934 us, 3.87008 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (10.26 GiB/card, min free headroom >= 9.65 GiB)",
+      "load_s": 13.23,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (151.88 tok/s) | tg=128 tok (38.39 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 2/3: pp=52 tok (146.43 tok/s) | tg=128 tok (38.44 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 3/3: pp=52 tok (151.63 tok/s) | tg=128 tok (38.45 tok/s) | dspark_acc=0.00% (rounds=0)"
+      ],
+      "label": "Q6_K plain (32K)",
+      "model": "Q6_K",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Q6_K.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 66, 74.45",
+          "1, Quadro P6000, 762, 23674, 63, 76.45"
+        ],
+        "cpu_pkg_c": 44.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 149.0,
+      "tg_tps_med": 56.06,
+      "dspark_acc_med": 50.51,
+      "ds_ms_med": 6.3,
+      "ver_ms_med": 74.4,
+      "vram_str": "14668/24436 MiB 13255/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 20.781 us, 3.15365 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (10.26 GiB/card, min free headroom >= 9.65 GiB)",
+      "load_s": 13.2,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (147.40 tok/s) | tg=128 tok (55.96 tok/s) | dspark_acc=50.51% (rounds=28, ds=6.3ms/rd, ver=74.6ms/rd)",
+        "run 2/3: pp=52 tok (149.00 tok/s) | tg=128 tok (56.17 tok/s) | dspark_acc=50.51% (rounds=28, ds=6.3ms/rd, ver=74.2ms/rd)",
+        "run 3/3: pp=52 tok (151.43 tok/s) | tg=128 tok (56.06 tok/s) | dspark_acc=50.51% (rounds=28, ds=6.4ms/rd, ver=74.4ms/rd)"
+      ],
+      "label": "Q6_K + DSpark (32K)",
+      "model": "Q6_K",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Q6_K.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 66, 74.64",
+          "1, Quadro P6000, 762, 23674, 63, 75.69"
+        ],
+        "cpu_pkg_c": 44.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 288.59,
+      "tg_tps_med": 50.79,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "13128/24436 MiB 11715/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 16.297 us, 4.02135 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (8.96 GiB/card, min free headroom >= 10.86 GiB)",
+      "load_s": 19.71,
+      "runs_lines": [
+        "run 1/3: pp=512 tok (284.56 tok/s) | tg=32 tok (50.89 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 2/3: pp=512 tok (288.59 tok/s) | tg=32 tok (50.79 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 3/3: pp=512 tok (289.75 tok/s) | tg=32 tok (49.78 tok/s) | dspark_acc=0.00% (rounds=0)"
+      ],
+      "label": "P6000-Opt pp512 (32K)",
+      "model": "P6000-Optimum",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf --gen 32 --runs 3 --bench-pp 512 --max-ctx 32768",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 67, 74.83",
+          "1, Quadro P6000, 762, 23674, 63, 75.87"
+        ],
+        "cpu_pkg_c": 45.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 242.72,
+      "tg_tps_med": 53.34,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "13128/24436 MiB 11715/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 16.072 us, 4.07765 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (8.96 GiB/card, min free headroom >= 10.86 GiB)",
+      "load_s": 19.76,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (221.21 tok/s) | tg=128 tok (52.96 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 2/3: pp=52 tok (242.72 tok/s) | tg=128 tok (53.34 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 3/3: pp=52 tok (244.57 tok/s) | tg=128 tok (53.55 tok/s) | dspark_acc=0.00% (rounds=0)"
+      ],
+      "label": "P6000-Opt plain (32K)",
+      "model": "P6000-Optimum",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 65, 74.07",
+          "1, Quadro P6000, 762, 23674, 62, 76.54"
+        ],
+        "cpu_pkg_c": 44.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 236.67,
+      "tg_tps_med": 70.38,
+      "dspark_acc_med": 46.67,
+      "ds_ms_med": 7.9,
+      "ver_ms_med": 52.1,
+      "vram_str": "13458/24436 MiB 12045/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 16.006 us, 4.09446 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (8.96 GiB/card, min free headroom >= 10.86 GiB)",
+      "load_s": 20.26,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (225.84 tok/s) | tg=128 tok (70.38 tok/s) | dspark_acc=46.67% (rounds=30, ds=8.1ms/rd, ver=51.9ms/rd)",
+        "run 2/3: pp=52 tok (236.67 tok/s) | tg=128 tok (70.44 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.8ms/rd, ver=52.1ms/rd)",
+        "run 3/3: pp=52 tok (245.73 tok/s) | tg=128 tok (69.96 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.9ms/rd, ver=52.5ms/rd)"
+      ],
+      "label": "P6000-Opt + DSpark (32K)",
+      "model": "P6000-Optimum",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 66, 74.56",
+          "1, Quadro P6000, 762, 23674, 63, 75.68"
+        ],
+        "cpu_pkg_c": 44.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 251.52,
+      "tg_tps_med": 70.93,
+      "dspark_acc_med": 46.67,
+      "ds_ms_med": 7.8,
+      "ver_ms_med": 51.8,
+      "vram_str": "15186/24436 MiB 13773/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 15.977 us, 4.1019 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (8.96 GiB/card, min free headroom >= 10.86 GiB)",
+      "load_s": 20.27,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (231.73 tok/s) | tg=128 tok (71.16 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.9ms/rd, ver=51.4ms/rd)",
+        "run 2/3: pp=52 tok (251.84 tok/s) | tg=128 tok (70.93 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.8ms/rd, ver=51.8ms/rd)",
+        "run 3/3: pp=52 tok (251.52 tok/s) | tg=128 tok (70.87 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.8ms/rd, ver=51.8ms/rd)"
+      ],
+      "label": "P6000-Opt + DSpark (131K)",
+      "model": "P6000-Optimum",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 131072 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 66, 74.27",
+          "1, Quadro P6000, 762, 23674, 63, 75.88"
+        ],
+        "cpu_pkg_c": 45.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 378.41,
+      "tg_tps_med": 53.58,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "10744/24436 MiB 9331/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 15.873 us, 4.12877 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (6.64 GiB/card, min free headroom >= 13.17 GiB)",
+      "load_s": 8.73,
+      "runs_lines": [
+        "run 1/3: pp=512 tok (374.73 tok/s) | tg=32 tok (53.58 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 2/3: pp=512 tok (384.39 tok/s) | tg=32 tok (52.94 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 3/3: pp=512 tok (378.41 tok/s) | tg=32 tok (54.61 tok/s) | dspark_acc=0.00% (rounds=0)"
+      ],
+      "label": "GP104-Q4_1 pp512 (32K)",
+      "model": "GP104-Q4_1",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_1.gguf --gen 32 --runs 3 --bench-pp 512 --max-ctx 32768",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 67, 75.02",
+          "1, Quadro P6000, 762, 23674, 64, 77.30"
+        ],
+        "cpu_pkg_c": 45.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 308.29,
+      "tg_tps_med": 57.79,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "10744/24436 MiB 9331/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 16.289 us, 4.02333 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (6.64 GiB/card, min free headroom >= 13.17 GiB)",
+      "load_s": 8.74,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (291.96 tok/s) | tg=128 tok (57.81 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 2/3: pp=52 tok (308.29 tok/s) | tg=128 tok (57.79 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 3/3: pp=52 tok (309.87 tok/s) | tg=128 tok (57.65 tok/s) | dspark_acc=0.00% (rounds=0)"
+      ],
+      "label": "GP104-Q4_1 plain (32K)",
+      "model": "GP104-Q4_1",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_1.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 66, 74.56",
+          "1, Quadro P6000, 762, 23674, 64, 77.11"
+        ],
+        "cpu_pkg_c": 45.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 305.17,
+      "tg_tps_med": 83.8,
+      "dspark_acc_med": 46.67,
+      "ds_ms_med": 7.7,
+      "ver_ms_med": 42.6,
+      "vram_str": "11074/24436 MiB 9661/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 15.847 us, 4.13555 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (6.64 GiB/card, min free headroom >= 13.17 GiB)",
+      "load_s": 9.16,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (304.60 tok/s) | tg=128 tok (84.98 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.7ms/rd, ver=41.9ms/rd)",
+        "run 2/3: pp=52 tok (305.17 tok/s) | tg=128 tok (83.20 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.8ms/rd, ver=42.9ms/rd)",
+        "run 3/3: pp=52 tok (313.92 tok/s) | tg=128 tok (83.80 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.7ms/rd, ver=42.6ms/rd)"
+      ],
+      "label": "GP104-Q4_1 + DSpark (32K)",
+      "model": "GP104-Q4_1",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_1.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 67, 74.94",
+          "1, Quadro P6000, 762, 23674, 64, 76.93"
+        ],
+        "cpu_pkg_c": 45.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 302.74,
+      "tg_tps_med": 83.27,
+      "dspark_acc_med": 46.67,
+      "ds_ms_med": 7.8,
+      "ver_ms_med": 42.9,
+      "vram_str": "12802/24436 MiB 11389/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 16.194 us, 4.04693 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (6.64 GiB/card, min free headroom >= 13.17 GiB)",
+      "load_s": 9.04,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (303.78 tok/s) | tg=128 tok (83.20 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.8ms/rd, ver=42.9ms/rd)",
+        "run 2/3: pp=52 tok (302.37 tok/s) | tg=128 tok (84.64 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.7ms/rd, ver=42.2ms/rd)",
+        "run 3/3: pp=52 tok (302.74 tok/s) | tg=128 tok (83.27 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.8ms/rd, ver=42.9ms/rd)"
+      ],
+      "label": "GP104-Q4_1 + DSpark (131K)",
+      "model": "GP104-Q4_1",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_1.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 131072 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 67, 75.02",
+          "1, Quadro P6000, 762, 23674, 64, 75.60"
+        ],
+        "cpu_pkg_c": 47.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 265.02,
+      "tg_tps_med": 73.91,
+      "dspark_acc_med": 46.67,
+      "ds_ms_med": 8.2,
+      "ver_ms_med": 48.9,
+      "vram_str": "11072/24436 MiB 9659/24434 MiB",
+      "transport": "",
+      "residency": "100% VRAM (6.64 GiB/card, min free headroom >= 13.17 GiB)",
+      "load_s": 9.09,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (249.45 tok/s) | tg=128 tok (75.21 tok/s) | dspark_acc=46.67% (rounds=30, ds=8.1ms/rd, ver=48.0ms/rd)",
+        "run 2/3: pp=52 tok (266.61 tok/s) | tg=128 tok (73.91 tok/s) | dspark_acc=46.67% (rounds=30, ds=8.2ms/rd, ver=48.9ms/rd)",
+        "run 3/3: pp=52 tok (265.02 tok/s) | tg=128 tok (73.67 tok/s) | dspark_acc=46.67% (rounds=30, ds=8.2ms/rd, ver=49.1ms/rd)"
+      ],
+      "label": "GP104-Q4_1 + DSpark HOST_UVA",
+      "model": "GP104-Q4_1",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_1.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf --p2p host",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 67, 74.85",
+          "1, Quadro P6000, 762, 23674, 64, 76.55"
+        ],
+        "cpu_pkg_c": 45.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 359.38,
+      "tg_tps_med": 53.56,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "10504/24436 MiB 9091/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 15.828 us, 4.14051 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (6.41 GiB/card, min free headroom >= 13.41 GiB)",
+      "load_s": 8.52,
+      "runs_lines": [
+        "run 1/3: pp=512 tok (359.38 tok/s) | tg=32 tok (52.78 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 2/3: pp=512 tok (359.70 tok/s) | tg=32 tok (53.56 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 3/3: pp=512 tok (354.03 tok/s) | tg=32 tok (53.78 tok/s) | dspark_acc=0.00% (rounds=0)"
+      ],
+      "label": "GP104-Q4_0 pp512 (32K)",
+      "model": "GP104-Q4_0",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_0.gguf --gen 32 --runs 3 --bench-pp 512 --max-ctx 32768",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 68, 75.49",
+          "1, Quadro P6000, 762, 23674, 65, 76.44"
+        ],
+        "cpu_pkg_c": 45.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 314.07,
+      "tg_tps_med": 57.62,
+      "dspark_acc_med": 0.0,
+      "ds_ms_med": null,
+      "ver_ms_med": null,
+      "vram_str": "10504/24436 MiB 9091/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 15.814 us, 4.14418 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (6.41 GiB/card, min free headroom >= 13.41 GiB)",
+      "load_s": 8.46,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (294.76 tok/s) | tg=128 tok (57.62 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 2/3: pp=52 tok (314.07 tok/s) | tg=128 tok (57.65 tok/s) | dspark_acc=0.00% (rounds=0)",
+        "run 3/3: pp=52 tok (317.33 tok/s) | tg=128 tok (57.55 tok/s) | dspark_acc=0.00% (rounds=0)"
+      ],
+      "label": "GP104-Q4_0 plain (32K)",
+      "model": "GP104-Q4_0",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_0.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 67, 74.97",
+          "1, Quadro P6000, 762, 23674, 64, 76.26"
+        ],
+        "cpu_pkg_c": 45.0,
+        "edac_ce": 0
+      }
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 297.41,
+      "tg_tps_med": 85.62,
+      "dspark_acc_med": 48.28,
+      "ds_ms_med": 7.8,
+      "ver_ms_med": 43.2,
+      "vram_str": "10834/24436 MiB 9421/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 15.974 us, 4.10267 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (6.41 GiB/card, min free headroom >= 13.41 GiB)",
+      "load_s": 8.89,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (283.56 tok/s) | tg=128 tok (85.50 tok/s) | dspark_acc=48.28% (rounds=29, ds=7.9ms/rd, ver=43.2ms/rd)",
+        "run 2/3: pp=52 tok (303.19 tok/s) | tg=128 tok (85.62 tok/s) | dspark_acc=48.28% (rounds=29, ds=7.8ms/rd, ver=43.2ms/rd)",
+        "run 3/3: pp=52 tok (297.41 tok/s) | tg=128 tok (85.81 tok/s) | dspark_acc=48.28% (rounds=29, ds=7.8ms/rd, ver=43.0ms/rd)"
+      ],
+      "label": "GP104-Q4_0 + DSpark (32K)",
+      "model": "GP104-Q4_0",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_0.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 2176, 22261, 67, 75.04",
+          "1, Quadro P6000, 762, 23674, 65, 77.24"
+        ],
+        "cpu_pkg_c": 45.0,
+        "edac_ce": 0
+      }
+    }
+  ],
+  "test_d_balloons": [
+    {
+      "runs": 3,
+      "pp_tps_med": 234.45,
+      "tg_tps_med": 62.07,
+      "dspark_acc_med": 41.13,
+      "ds_ms_med": 7.8,
+      "ver_ms_med": 54.0,
+      "vram_str": "22170/24436 MiB 22169/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 16.378 us, 4.00147 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (12.10 GiB/card, min free headroom >= 1.47 GiB)",
+      "load_s": 15.36,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (232.48 tok/s) | tg=128 tok (61.67 tok/s) | dspark_acc=41.13% (rounds=33, ds=7.8ms/rd, ver=54.4ms/rd)",
+        "run 2/3: pp=52 tok (238.39 tok/s) | tg=128 tok (62.07 tok/s) | dspark_acc=41.13% (rounds=33, ds=7.8ms/rd, ver=54.0ms/rd)",
+        "run 3/3: pp=52 tok (234.45 tok/s) | tg=128 tok (62.27 tok/s) | dspark_acc=41.13% (rounds=33, ds=7.7ms/rd, ver=53.9ms/rd)"
+      ],
+      "label": "2x16GB P5000: Q8_0 + KV8 + DSpark (32K)",
+      "model": "Q8_0",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/storage_8tb_linux/models/gguf/Inkling-2-Mini-Q8_0/Inkling-2-Mini-Q8_0.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768 --kv8 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf --gpu-reserve 768",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 8052, 16385, 68, 75.21",
+          "1, Quadro P6000, 8052, 16384, 65, 77.63"
+        ],
+        "cpu_pkg_c": 45.0,
+        "edac_ce": 0
+      },
+      "balloon_mib": [
+        16384,
+        16384
+      ]
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 314.71,
+      "tg_tps_med": 85.64,
+      "dspark_acc_med": 46.67,
+      "ds_ms_med": 7.7,
+      "ver_ms_med": 41.7,
+      "vram_str": "21674/24436 MiB 21673/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 17.122 us, 3.82759 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "100% VRAM (6.64 GiB/card, min free headroom >= 1.93 GiB)",
+      "load_s": 9.22,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (299.35 tok/s) | tg=128 tok (86.28 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.7ms/rd, ver=41.3ms/rd)",
+        "run 2/3: pp=52 tok (314.71 tok/s) | tg=128 tok (83.88 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.9ms/rd, ver=42.4ms/rd)",
+        "run 3/3: pp=52 tok (319.78 tok/s) | tg=128 tok (85.64 tok/s) | dspark_acc=46.67% (rounds=30, ds=7.6ms/rd, ver=41.7ms/rd)"
+      ],
+      "label": "2x11GB 1080Ti (nvdriver BAR1): Q4_1 + KV8 + DSpark (32K)",
+      "model": "GP104-Q4_1",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_1.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768 --kv8 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf --gpu-reserve 512",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 13172, 11265, 68, 75.04",
+          "1, Quadro P6000, 13172, 11264, 65, 76.67"
+        ],
+        "cpu_pkg_c": 47.0,
+        "edac_ce": 0
+      },
+      "balloon_mib": [
+        11264,
+        11264
+      ]
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 258.28,
+      "tg_tps_med": 74.29,
+      "dspark_acc_med": 46.67,
+      "ds_ms_med": 8.1,
+      "ver_ms_med": 48.7,
+      "vram_str": "21672/24436 MiB 21671/24434 MiB",
+      "transport": "",
+      "residency": "100% VRAM (6.64 GiB/card, min free headroom >= 1.93 GiB)",
+      "load_s": 9.04,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (252.72 tok/s) | tg=128 tok (73.61 tok/s) | dspark_acc=46.67% (rounds=30, ds=8.2ms/rd, ver=49.2ms/rd)",
+        "run 2/3: pp=52 tok (259.02 tok/s) | tg=128 tok (75.39 tok/s) | dspark_acc=46.67% (rounds=30, ds=8.0ms/rd, ver=48.0ms/rd)",
+        "run 3/3: pp=52 tok (258.28 tok/s) | tg=128 tok (74.29 tok/s) | dspark_acc=46.67% (rounds=30, ds=8.1ms/rd, ver=48.7ms/rd)"
+      ],
+      "label": "2x11GB 1080Ti (stock HOST_UVA): Q4_1 + KV8 + DSpark (32K)",
+      "model": "GP104-Q4_1",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_1.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 32768 --kv8 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf --p2p host --gpu-reserve 512",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 13172, 11265, 68, 75.06",
+          "1, Quadro P6000, 13172, 11264, 65, 77.43"
+        ],
+        "cpu_pkg_c": 45.0,
+        "edac_ce": 0
+      },
+      "balloon_mib": [
+        11264,
+        11264
+      ]
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 169.23,
+      "tg_tps_med": 76.07,
+      "dspark_acc_med": 50.51,
+      "ds_ms_med": 7.7,
+      "ver_ms_med": 51.4,
+      "vram_str": "23458/24436 MiB 23453/24434 MiB",
+      "transport": "BAR1 P2P (2 cards, 64 KiB hop median 16.266 us, 4.02902 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+      "residency": "CLOCK ExpertCache (2673 / 3072 hot slots = 87.0% VRAM, 5.58 GiB/card)",
+      "load_s": 8.3,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (184.89 tok/s) | tg=128 tok (76.07 tok/s) | dspark_acc=50.51% (rounds=28, ds=8.0ms/rd, ver=51.4ms/rd)",
+        "run 2/3: pp=52 tok (169.23 tok/s) | tg=128 tok (76.74 tok/s) | dspark_acc=50.51% (rounds=28, ds=7.7ms/rd, ver=51.3ms/rd)",
+        "run 3/3: pp=52 tok (147.91 tok/s) | tg=128 tok (74.17 tok/s) | dspark_acc=50.51% (rounds=28, ds=7.7ms/rd, ver=53.3ms/rd)"
+      ],
+      "label": "2x8GB GP104 (BAR1): Q4_0 + KV8 + DSpark + ECache (16K)",
+      "model": "GP104-Q4_0",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_0.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 16384 --kv8 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf --gpu-reserve 512 --route-in /mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/data/expert-routes-inkling2.bin",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 16244, 8193, 66, 74.65",
+          "1, Quadro P6000, 16240, 8196, 64, 75.54"
+        ],
+        "cpu_pkg_c": 44.0,
+        "edac_ce": 0
+      },
+      "balloon_mib": [
+        8192,
+        8192
+      ]
+    },
+    {
+      "runs": 3,
+      "pp_tps_med": 152.85,
+      "tg_tps_med": 67.37,
+      "dspark_acc_med": 50.51,
+      "ds_ms_med": 8.2,
+      "ver_ms_med": 59.0,
+      "vram_str": "23462/24436 MiB 23457/24434 MiB",
+      "transport": "",
+      "residency": "CLOCK ExpertCache (2676 / 3072 hot slots = 87.1% VRAM, 5.58 GiB/card)",
+      "load_s": 7.21,
+      "runs_lines": [
+        "run 1/3: pp=52 tok (164.06 tok/s) | tg=128 tok (68.45 tok/s) | dspark_acc=50.51% (rounds=28, ds=8.1ms/rd, ver=57.9ms/rd)",
+        "run 2/3: pp=52 tok (152.85 tok/s) | tg=128 tok (67.37 tok/s) | dspark_acc=50.51% (rounds=28, ds=8.2ms/rd, ver=59.0ms/rd)",
+        "run 3/3: pp=52 tok (134.02 tok/s) | tg=128 tok (65.87 tok/s) | dspark_acc=50.51% (rounds=28, ds=8.2ms/rd, ver=60.5ms/rd)"
+      ],
+      "label": "2x8GB GP104 (HOST_UVA): Q4_0 + KV8 + DSpark + ECache (16K)",
+      "model": "GP104-Q4_0",
+      "ok": true,
+      "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_0.gguf --gen 128 --runs 3 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 16384 --kv8 --dspark /mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf --p2p host --gpu-reserve 512 --route-in /mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/data/expert-routes-inkling2.bin",
+      "telem": {
+        "gpus": [
+          "0, Quadro P6000, 16244, 8193, 66, 74.75",
+          "1, Quadro P6000, 16240, 8196, 64, 75.54"
+        ],
+        "cpu_pkg_c": 44.0,
+        "edac_ce": 0
+      },
+      "balloon_mib": [
+        8192,
+        8192
+      ]
+    }
+  ],
+  "route_profile": {
+    "runs": 1,
+    "pp_tps_med": 296.56,
+    "tg_tps_med": 57.84,
+    "dspark_acc_med": 0.0,
+    "ds_ms_med": null,
+    "ver_ms_med": null,
+    "vram_str": "10296/24436 MiB 8914/24434 MiB",
+    "transport": "BAR1 P2P (2 cards, 64 KiB hop median 16.505 us, 3.97068 GB/s, 0 missing words) [driver: NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026]",
+    "residency": "100% VRAM (6.64 GiB/card, min free headroom >= 13.17 GiB)",
+    "load_s": 9.13,
+    "runs_lines": [
+      "run 1/1: pp=52 tok (296.56 tok/s) | tg=128 tok (57.84 tok/s) | dspark_acc=0.00% (rounds=0)"
+    ],
+    "label": "route_profile_gen",
+    "model": "GP104-Q4_1",
+    "ok": true,
+    "cmd": "/mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/bin/ink_run --model /mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_1.gguf --gen 128 --runs 1 --tokens 200002,200004,34182,279,154554,150628,25,220,15,200010,200000,200004,3711,149878,154603,152743,153938,149879,149916,198906,52,155682,150151,149878,197696,386,160174,150299,149880,156518,150874,149899,150055,11,151029,11,149979,7,16,8,160219,11,156469,78497,11,149880,150819,152408,13,200010,200001,200004 --max-ctx 4096 --route-out /mnt/storage_8tb_linux/python_projects/sfnx-inkling2-pascal/data/expert-routes-inkling2.bin",
+    "telem": {
+      "gpus": [
+        "0, Quadro P6000, 2176, 22261, 55, 70.37",
+        "1, Quadro P6000, 800, 23636, 57, 74.51"
+      ],
+      "cpu_pkg_c": 40.0,
+      "edac_ce": 0
+    }
+  },
+  "telem_end": {
+    "gpus": [
+      "0, Quadro P6000, 2176, 22261, 66, 74.50",
+      "1, Quadro P6000, 762, 23674, 64, 77.22"
+    ],
+    "cpu_pkg_c": 44.0,
+    "edac_ce": 0
+  }
+}

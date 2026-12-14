@@ -1,0 +1,832 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>⚡ Inkling 2 Pascal Studio — GP104 / GP102 sFNX + DSpark</title>
+  <style>
+    :root {
+      --bg: #0f1623;
+      --bg-panel: #161f30;
+      --bg-card: #1c283d;
+      --bg-input: #101827;
+      --border: #2a3a57;
+      --text: #e6edf7;
+      --muted: #8fa3bf;
+      --accent: #00b0ff;
+      --accent-2: #00e676;
+      --warn: #ffb300;
+      --err: #ff5252;
+      --think-bg: #141d2c;
+      --think-fg: #90a4ae;
+      --user-bg: #143252;
+      --asst-bg: #182336;
+      --mono: "Ubuntu Mono", "JetBrains Mono", "Consolas", monospace;
+      --sans: "Inter", "Ubuntu", "Segoe UI", system-ui, sans-serif;
+    }
+    body.light {
+      --bg: #edf4fc;
+      --bg-panel: #ffffff;
+      --bg-card: #f5f9ff;
+      --bg-input: #ffffff;
+      --border: #c5d6ea;
+      --text: #0f1c2e;
+      --muted: #4b617a;
+      --accent: #0277bd;
+      --accent-2: #2e7d32;
+      --warn: #e65100;
+      --err: #c62828;
+      --think-bg: #eef4fa;
+      --think-fg: #546e7a;
+      --user-bg: #dceeff;
+      --asst-bg: #ffffff;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); }
+    .shell { display: flex; flex-direction: column; height: 100vh; max-width: 1440px; margin: 0 auto; }
+
+    /* Top Control Strip */
+    .topbar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      padding: 8px 12px; background: #0c1d33; color: #d8f1ff;
+      border-bottom: 2px solid var(--accent);
+    }
+    .brand { display: flex; align-items: center; gap: 8px; margin-right: auto; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #78909c; display: inline-block; }
+    .dot.online { background: #00e676; box-shadow: 0 0 8px #00e676; }
+    .dot.loading { background: #ffb300; }
+    .dot.error { background: #ff5252; }
+    .brand-title { font-weight: 700; font-size: 14px; letter-spacing: 0.2px; }
+    .pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(0,176,255,0.18); color: #80d8ff; border: 1px solid rgba(0,176,255,0.35); }
+
+    select, input, button, textarea { font-family: inherit; color: var(--text); }
+    .ctrl-select, .ctrl-input {
+      background: var(--bg-input); border: 1px solid var(--border);
+      border-radius: 6px; padding: 4px 8px; font-size: 12.5px;
+    }
+    .topbar .ctrl-select { background: #142b47; color: #e8f6ff; border-color: #24507d; }
+    .btn {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 6px;
+      padding: 5px 10px; font-size: 12.5px; cursor: pointer; transition: 0.12s;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.primary { background: var(--accent); color: #051320; border-color: var(--accent); font-weight: 600; }
+    .btn.danger { background: rgba(255,82,82,0.15); border-color: var(--err); color: var(--err); }
+    .topbar .btn { background: #142b47; color: #e8f6ff; border-color: #24507d; }
+    .topbar label { font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+
+    /* Mode Bar */
+    .modebar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      padding: 6px 12px; background: #102640; color: #cfe8ff;
+      border-bottom: 1px solid #1e466e; font-size: 12.5px;
+    }
+    .modebar select { flex: 1; min-width: 260px; background: #142b47; color: #e8f6ff; border: 1px solid #24507d; border-radius: 6px; padding: 4px 8px; }
+
+    /* Ornith-style Live Hardware Telemetry Strip */
+    .telemetry {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 8px;
+      padding: 8px 12px; background: var(--bg-panel); border-bottom: 1px solid var(--border);
+    }
+    .metric {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px;
+      padding: 6px 10px; display: flex; flex-direction: column; gap: 3px;
+    }
+    .metric-lbl { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); }
+    .metric-val { font-family: var(--mono); font-size: 12.5px; font-weight: 600; }
+    .bar-track { height: 5px; border-radius: 3px; background: rgba(128,128,128,0.22); overflow: hidden; }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, #00b0ff, #00e676); transition: width 0.25s; }
+    .bar-fill.warn { background: linear-gradient(90deg, #ffb300, #ff6d00); }
+    .bar-fill.err { background: var(--err); }
+
+    /* Tabs */
+    .tabs {
+      display: flex; gap: 2px; padding: 6px 12px 0; background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .tab-btn {
+      background: transparent; border: 1px solid transparent; border-bottom: none;
+      padding: 7px 14px; border-radius: 8px 8px 0 0; cursor: pointer;
+      color: var(--muted); font-weight: 600; font-size: 13px;
+    }
+    .tab-btn.active {
+      background: var(--bg); color: var(--text); border-color: var(--border);
+      position: relative; top: 1px;
+    }
+    .tab-panel { display: none; flex: 1; min-height: 0; overflow: hidden; flex-direction: column; }
+    .tab-panel.active { display: flex; }
+
+    /* Chat Tab */
+    .quick-bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px 4px; }
+    .chip { font-size: 11.5px; padding: 4px 9px; border-radius: 999px; background: var(--bg-card); border: 1px solid var(--border); cursor: pointer; }
+    .chip:hover { border-color: var(--accent); }
+    .chat-stream { flex: 1; overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 10px; }
+    .msg { border-radius: 10px; padding: 10px 13px; border: 1px solid var(--border); max-width: 96%; line-height: 1.5; font-size: 13.5px; }
+    .msg.user { background: var(--user-bg); align-self: flex-end; }
+    .msg.assistant { background: var(--asst-bg); align-self: flex-start; width: 100%; }
+    .msg-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; font-size: 11.5px; color: var(--muted); }
+    .think-box { background: var(--think-bg); border: 1px dashed var(--border); border-radius: 6px; padding: 6px 9px; margin: 4px 0 8px; color: var(--think-fg); font-size: 12px; }
+    .think-box summary { cursor: pointer; font-weight: 600; }
+    .think-pre { white-space: pre-wrap; font-family: var(--mono); font-size: 11.5px; margin: 6px 0 0; }
+    .msg-footer { margin-top: 8px; font-family: var(--mono); font-size: 11px; color: var(--accent-2); }
+    .code-wrap { background: #0a101b; color: #dce7f5; border: 1px solid #26354d; border-radius: 6px; margin: 6px 0; overflow: hidden; }
+    .code-hdr { display: flex; justify-content: space-between; padding: 4px 8px; background: #121c2d; font-size: 11px; color: #8fa3bf; }
+    .code-wrap pre { margin: 0; padding: 8px 10px; overflow-x: auto; font-family: var(--mono); font-size: 12px; }
+    .composer { padding: 8px 12px 10px; background: var(--bg-panel); border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+    .composer textarea {
+      width: 100%; min-height: 62px; max-height: 180px; resize: vertical;
+      background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 10px; font-size: 13.5px;
+    }
+    .composer-row { display: flex; gap: 8px; align-items: center; }
+
+    /* Advanced Settings Tab */
+    .scroll-body { flex: 1; overflow-y: auto; padding: 12px 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); gap: 12px; }
+    .card {
+      background: var(--bg-panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 14px; display: flex; flex-direction: column; gap: 9px;
+    }
+    .card h3 { margin: 0 0 2px; font-size: 13.5px; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 5px; }
+    .field-row { display: grid; grid-template-columns: 165px 1fr; gap: 8px; align-items: center; font-size: 12.5px; }
+    .field-row label { color: var(--muted); }
+    .field-inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .vram-meter {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 10px; font-family: var(--mono); font-size: 12px;
+    }
+    .actions-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+
+    /* Driver Warning Banner */
+    .driver-banner {
+      border-radius: 10px; padding: 12px 14px; margin-bottom: 12px;
+      border: 2px solid var(--warn); background: rgba(255, 179, 0, 0.10);
+    }
+    .driver-banner.ok { border-color: var(--accent-2); background: rgba(0, 230, 118, 0.08); }
+    .driver-banner.error { border-color: var(--err); background: rgba(255, 82, 82, 0.14); }
+    .guide-pre {
+      white-space: pre-wrap; font-family: var(--mono); font-size: 12px;
+      background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px;
+    }
+    .toast {
+      position: fixed; bottom: 16px; right: 16px; background: #0d253f; color: #e8f6ff;
+      border: 1px solid var(--accent); padding: 8px 14px; border-radius: 8px; font-size: 12.5px;
+      z-index: 999; display: none;
+    }
+    .toast.show { display: block; }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <!-- Top Control Strip -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="srv-dot"></span>
+      <div>
+        <div class="brand-title">⚡ Inkling 2 Pascal Studio <span class="pill" id="pill-arch">sm_61 · GP104 &amp; GP102 · DSpark</span></div>
+        <div style="font-size:11px;color:#9cc4e4" id="srv-sub">Connecting to http://127.0.0.1:8098 …</div>
+      </div>
+    </div>
+    <label title="Inkling-2 Reasoning Effort">Effort:
+      <select id="effort-sel" class="ctrl-select">
+        <option value="none">none (0.0 · Instant)</option>
+        <option value="minimal">minimal (0.1)</option>
+        <option value="low">low (0.2)</option>
+        <option value="medium">medium (0.7)</option>
+        <option value="high" selected>high (0.9 · Default)</option>
+        <option value="xhigh">xhigh (0.99)</option>
+        <option value="max">max (0.99)</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="show-think" checked> 🧠 Show Think</label>
+    <button type="button" class="btn" id="theme-btn">☀️ Light</button>
+    <button type="button" class="btn" id="refresh-btn" title="Refresh Telemetry">↻</button>
+  </header>
+
+  <!-- Mode Bar -->
+  <div class="modebar">
+    <strong>Mode:</strong>
+    <select id="mode-sel">
+      <option value="2xp6000-opt">2× Quadro P6000 / P40 (48 GB) · P6000-Optimum + DSpark (262K)</option>
+      <option value="2xp6000-q8_0">2× Quadro P6000 / P40 (48 GB) · Pure Q8_0 + DSpark (131K)</option>
+      <option value="2xp6000-q4_1">2× Quadro P6000 / P40 (48 GB) · GP104-Q4_1 + DSpark (262K, Max Free VRAM)</option>
+      <option value="1xp6000-opt">1× Quadro P6000 / P40 (24 GB) · P6000-Optimum + KV8 + DSpark (64K)</option>
+      <option value="2xp5000-q8_0">2× Quadro P5000 (32 GB) · Pure Q8_0 + KV8 + DSpark (32K)</option>
+      <option value="1xp5000-q4_0">1× Quadro P5000 (16 GB) · GP104-Q4_0 + KV8 + ExpertCache (32K)</option>
+      <option value="2x1080ti-q4_1">2× GTX 1080 Ti / Titan Xp (22 GB) · GP104-Q4_1 + DSpark (64K, nvdriver)</option>
+      <option value="4x8gb-gp104-q4_1">4× 8 GB GP104 (1070/1080/P4000) · GP104-Q4_1 + DSpark (64K)</option>
+      <option value="2x8gb-gp104-q4_0">2× 8 GB GP104 (1070/1080/P4000) · GP104-Q4_0 + KV8 + ExpertCache (32K)</option>
+    </select>
+    <button type="button" class="btn primary" id="apply-mode-btn">⚡ Apply</button>
+    <button type="button" class="btn danger" id="stop-srv-btn">⏹ Stop Server</button>
+  </div>
+
+  <!-- Ornith-style Live Hardware Telemetry Strip -->
+  <section class="telemetry" id="telemetry-strip">
+    <div class="metric">
+      <span class="metric-lbl">GPU 0 VRAM · Temp · Power</span>
+      <span class="metric-val" id="m-gpu0">– / – MiB</span>
+      <div class="bar-track"><div class="bar-fill" id="b-gpu0" style="width:0%"></div></div>
+    </div>
+    <div class="metric" id="m-gpu1-box">
+      <span class="metric-lbl">GPU 1 VRAM · Temp · Power</span>
+      <span class="metric-val" id="m-gpu1">– / – MiB</span>
+      <div class="bar-track"><div class="bar-fill" id="b-gpu1" style="width:0%"></div></div>
+    </div>
+    <div class="metric">
+      <span class="metric-lbl">Driver / P2P Transport</span>
+      <span class="metric-val" id="m-drv">Checking Pascal driver…</span>
+    </div>
+    <div class="metric">
+      <span class="metric-lbl">Decode / Prefill Speed</span>
+      <span class="metric-val" id="m-tps">– tok/s · PP –</span>
+    </div>
+    <div class="metric">
+      <span class="metric-lbl">DSpark Acceptance</span>
+      <span class="metric-val" id="m-dspark">– % (– tok/rd)</span>
+    </div>
+  </section>
+
+  <!-- 4-Tab Notebook -->
+  <nav class="tabs">
+    <button type="button" class="tab-btn active" data-tab="chat">💬 Chat</button>
+    <button type="button" class="tab-btn" data-tab="settings">⚙️ Advanced Settings</button>
+    <button type="button" class="tab-btn" data-tab="sysprompt">📝 System Prompt</button>
+    <button type="button" class="tab-btn" data-tab="guide">📖 Guide &amp; Driver Check</button>
+  </nav>
+
+  <!-- Tab 1: Chat -->
+  <section class="tab-panel active" id="tab-chat">
+    <div class="quick-bar">
+      <button type="button" class="chip" data-chip="Write a fast C++17 lock-free SPSC ring buffer with unit tests.">⚡ C++17 Ring Buffer</button>
+      <button type="button" class="chip" data-chip="Explain Pascal sm_61 __dp4a quantization and why Q4_K / Q4_1 / Q8_0 beat FP16 on GP102/GP104.">🔬 Pascal sm_61</button>
+      <button type="button" class="chip" data-chip="Solve step-by-step: How many 4-digit integers have strictly increasing digits?">🧮 Math Reason</button>
+      <button type="button" class="chip" data-chip="Review this code carefully for edge cases, race conditions, and memory leaks:\n\n">🔍 Bug Audit</button>
+      <button type="button" class="chip" id="copy-last-btn">📋 Copy Last</button>
+      <button type="button" class="chip" id="clear-btn">🧹 Clear</button>
+    </div>
+    <main class="chat-stream" id="chat-stream"></main>
+    <footer class="composer">
+      <textarea id="prompt-in" placeholder="Message Inkling-2-Mini (Enter to send, Shift+Enter for newline)…"></textarea>
+      <div class="composer-row">
+        <button type="button" class="btn primary" id="send-btn" style="flex:1">🚀 Send</button>
+        <button type="button" class="btn danger" id="stop-gen-btn" disabled>⏹ Stop</button>
+      </div>
+    </footer>
+  </section>
+
+  <!-- Tab 2: Advanced Settings -->
+  <section class="tab-panel" id="tab-settings">
+    <div class="scroll-body">
+      <div class="vram-meter" id="vram-fit-box">
+        <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+          <strong id="vram-fit-title">VRAM Fit Meter: calculating…</strong>
+          <span id="vram-fit-mode"></span>
+        </div>
+        <div class="bar-track" style="height:8px;margin-bottom:5px"><div class="bar-fill" id="vram-fit-bar" style="width:0%"></div></div>
+        <div id="vram-fit-detail" style="color:var(--muted)"></div>
+      </div>
+
+      <div class="grid-2" style="margin-top:12px">
+        <!-- Section 1: Model & Speculation -->
+        <div class="card">
+          <h3>1. Model &amp; Speculation (DSpark)</h3>
+          <div class="field-row"><label>Model .gguf</label><input class="ctrl-input" id="s-model" value="/mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf"></div>
+          <div class="field-row"><label>Model Size (GiB)</label>
+            <select class="ctrl-select" id="s-model-size">
+              <option value="25.91">Inkling-2-Mini-Q8_0 (25.91 GiB)</option>
+              <option value="21.88">Inkling-2-Mini-Q6_K (21.88 GiB)</option>
+              <option value="19.62" selected>Inkling-2-Mini-P6000-Optimum (19.62 GiB)</option>
+              <option value="14.98">Inkling-2-Mini-Pascal-GP104-Q4_1 (14.98 GiB)</option>
+              <option value="14.51">Inkling-2-Mini-Pascal-GP104-Q4_0 (14.51 GiB)</option>
+            </select>
+          </div>
+          <div class="field-row"><label>DSpark Speculation</label><div class="field-inline"><label><input type="checkbox" id="s-dspark-en" checked> Enable DSpark</label><label><input type="checkbox" id="s-graphs" checked> CUDA Graphs</label><label><input type="checkbox" id="s-phase"> INK_PHASE_TRACE</label></div></div>
+          <div class="field-row"><label>DSpark .gguf</label><input class="ctrl-input" id="s-dspark" value="/mnt/nvme_storage/models/gguf/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf"></div>
+          <div class="field-row"><label>Block / Min Drafts</label><div class="field-inline">block_size <input class="ctrl-input" id="s-dblock" type="number" min="1" max="8" value="8" style="width:65px"> min_drafts <input class="ctrl-input" id="s-mindraft" type="number" min="0" max="7" value="1" style="width:65px"></div></div>
+          <div class="field-row"><label>p_min / p_cum_min</label><div class="field-inline">p_min <input class="ctrl-input" id="s-pmin" type="number" step="0.05" min="0" max="1" value="0.0" style="width:72px"> p_cum_min <input class="ctrl-input" id="s-pcum" type="number" step="0.05" min="0" max="1" value="0.0" style="width:72px"></div></div>
+        </div>
+
+        <!-- Section 2: Context & KV -->
+        <div class="card">
+          <h3>2. Context &amp; KV Cache</h3>
+          <div class="field-row"><label>Max Context</label>
+            <select class="ctrl-select" id="s-ctx">
+              <option value="4096">4K (4,096)</option>
+              <option value="8192">8K (8,192)</option>
+              <option value="16384">16K (16,384)</option>
+              <option value="32768">32K (32,768)</option>
+              <option value="65536">64K (65,536)</option>
+              <option value="131072">131K (131,072)</option>
+              <option value="262144" selected>262K (262,144)</option>
+            </select>
+          </div>
+          <div class="field-row"><label>KV Precision</label>
+            <select class="ctrl-select" id="s-kv8">
+              <option value="false" selected>FP16 (Full Precision KV)</option>
+              <option value="true">KV8 (INT8 Per-Head — 2× Smaller)</option>
+            </select>
+          </div>
+          <div class="field-row"><label>Batch Lanes (1..8)</label><input class="ctrl-input" id="s-batch" type="number" min="1" max="8" value="1"></div>
+          <div class="field-row"><label>Prefill Chunk PF_C</label>
+            <select class="ctrl-select" id="s-pfc">
+              <option value="64">64</option>
+              <option value="128" selected>128</option>
+              <option value="256">256</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Section 3: Sampling & Decoding -->
+        <div class="card">
+          <h3>3. Sampling &amp; Decoding</h3>
+          <div class="field-row"><label>Temp / Think / Answer</label>
+            <div class="field-inline">
+              T <input class="ctrl-input" id="s-temp" type="number" step="0.05" min="0" max="2" value="0.6" style="width:64px">
+              Think <input class="ctrl-input" id="s-ttemp" type="number" step="0.05" min="0" max="2" value="0.6" style="width:64px">
+              Ans <input class="ctrl-input" id="s-atemp" type="number" step="0.05" min="0" max="2" value="0.0" style="width:64px">
+            </div>
+          </div>
+          <div class="field-row"><label>Top-P / Top-K / Min-P</label>
+            <div class="field-inline">
+              P <input class="ctrl-input" id="s-topp" type="number" step="0.01" min="0" max="1" value="0.95" style="width:64px">
+              K <input class="ctrl-input" id="s-topk" type="number" min="0" max="500" value="50" style="width:64px">
+              MinP <input class="ctrl-input" id="s-minp" type="number" step="0.01" min="0" max="1" value="0.0" style="width:64px">
+            </div>
+          </div>
+          <div class="field-row"><label>Penalties (Rep/Pres/Freq)</label>
+            <div class="field-inline">
+              Rep <input class="ctrl-input" id="s-rep" type="number" step="0.05" min="0.5" max="2" value="1.0" style="width:62px">
+              Pres <input class="ctrl-input" id="s-pres" type="number" step="0.05" min="-2" max="2" value="0.0" style="width:62px">
+              Freq <input class="ctrl-input" id="s-freq" type="number" step="0.05" min="-2" max="2" value="0.0" style="width:62px">
+            </div>
+          </div>
+          <div class="field-row"><label>Last-N / Max Out / Think</label>
+            <div class="field-inline">
+              LastN <input class="ctrl-input" id="s-lastn" type="number" min="0" max="8192" value="64" style="width:68px">
+              MaxTok <input class="ctrl-input" id="s-maxtok" type="number" min="16" max="131072" value="4096" style="width:78px">
+              ThinkB <input class="ctrl-input" id="s-tbudget" type="number" min="0" max="131072" value="16384" style="width:78px">
+            </div>
+          </div>
+          <div class="field-row"><label>Seed / Stop Seqs</label>
+            <div class="field-inline">
+              Seed <input class="ctrl-input" id="s-seed" type="number" value="0" style="width:74px">
+              Stop <input class="ctrl-input" id="s-stop" placeholder="comma-separated" style="flex:1">
+            </div>
+          </div>
+          <div class="field-row"><label>Tools &amp; JSON</label>
+            <div class="field-inline">
+              <label><input type="checkbox" id="s-tools" checked> Tool Calling</label>
+              <label><input type="checkbox" id="s-json"> Structured JSON Mode</label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 4: Pascal Hardware & P2P -->
+        <div class="card">
+          <h3>4. Pascal Hardware &amp; P2P</h3>
+          <div class="field-row"><label>CUDA_VISIBLE_DEVICES</label><input class="ctrl-input" id="s-gpumask" value="0,1"></div>
+          <div class="field-row"><label>NCARD / Card VRAM</label>
+            <div class="field-inline">
+              NCARD <select class="ctrl-select" id="s-ncard"><option value="1">1</option><option value="2" selected>2</option><option value="4">4</option><option value="8">8</option></select>
+              Card MiB <select class="ctrl-select" id="s-cardvram"><option value="8192">8 GB (GP104)</option><option value="11264">11 GB (1080 Ti)</option><option value="12288">12 GB (Titan Xp)</option><option value="16384">16 GB (P5000)</option><option value="24576" selected>24 GB (P6000/P40)</option></select>
+            </div>
+          </div>
+          <div class="field-row"><label>P2P Transport</label>
+            <div class="field-inline">
+              <select class="ctrl-select" id="s-p2p"><option value="auto" selected>auto (BAR1 P2P -> Host UVA)</option><option value="bar1">bar1 (Direct BAR1 P2P)</option><option value="host">host (Pinned-Host UVA)</option></select>
+              <label><input type="checkbox" id="s-ringf32"> INK_RING_F32</label>
+            </div>
+          </div>
+          <div class="field-row"><label>Reserve / ExpertCache</label>
+            <div class="field-inline">
+              Res MiB <input class="ctrl-input" id="s-reserve" type="number" min="256" max="8192" value="1024" style="width:74px">
+              RAM GiB <input class="ctrl-input" id="s-expram" type="number" step="0.5" min="-1" max="64" value="-1" style="width:66px">
+              <label><input type="checkbox" id="s-arena"> Arena</label>
+            </div>
+          </div>
+          <div class="field-row"><label>Route Profile Path</label><input class="ctrl-input" id="s-route" placeholder="optional data/expert-routes-inkling2.bin"></div>
+          <div class="field-row"><label>Host / Port / API Key</label>
+            <div class="field-inline">
+              <input class="ctrl-input" id="s-host" value="127.0.0.1" style="width:105px">
+              <input class="ctrl-input" id="s-port" type="number" value="8098" style="width:72px">
+              <input class="ctrl-input" id="s-apikey" type="password" placeholder="API key" style="flex:1">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="actions-bar">
+        <button type="button" class="btn" id="save-prof-btn">💾 Save Custom Profile</button>
+        <button type="button" class="btn primary" id="apply-custom-btn">⚡ Apply &amp; Restart Server</button>
+        <button type="button" class="btn" id="reset-def-btn">↺ Reset Defaults</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 3: System Prompt -->
+  <section class="tab-panel" id="tab-sysprompt">
+    <div class="scroll-body" style="display:flex;flex-direction:column;gap:10px;height:100%">
+      <div class="field-inline">
+        <strong>Preset:</strong>
+        <button type="button" class="btn sys-preset" data-sys="You are Inkling-2-Mini running locally on NVIDIA Pascal sm_61 GPUs via sfnx-inkling2-pascal. Be accurate, concise, and direct.">Default Engineering</button>
+        <button type="button" class="btn sys-preset" data-sys="You are a senior CUDA Pascal (sm_61) & C++17 systems engineer. Provide exact, verified code without filler.">Pascal CUDA Expert</button>
+        <button type="button" class="btn sys-preset" data-sys="Return valid RFC-8259 JSON only. Do not wrap in markdown fences or prose.">Strict JSON / Tools</button>
+        <button type="button" class="btn sys-preset" data-sys="Solve mathematically step-by-step and double-check every arithmetic step before giving the final answer.">Deep Math</button>
+      </div>
+      <textarea id="sys-prompt-ta" style="flex:1;min-height:260px;background:var(--bg-input);border:1px solid var(--border);border-radius:8px;padding:10px;font-family:var(--mono);font-size:13px"></textarea>
+      <div><button type="button" class="btn primary" id="save-sys-btn">💾 Save System Prompt</button></div>
+    </div>
+  </section>
+
+  <!-- Tab 4: Guide & Driver Check -->
+  <section class="tab-panel" id="tab-guide">
+    <div class="scroll-body">
+      <div class="driver-banner" id="drv-banner">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong id="drv-title">🔍 Checking Pascal (sm_61) Driver Status…</strong>
+          <button type="button" class="btn" id="recheck-drv-btn">🔄 Re-run Driver Check</button>
+        </div>
+        <div id="drv-details" style="margin-top:6px;font-size:13px"></div>
+      </div>
+
+      <pre class="guide-pre">⚠️ MANDATORY NVIDIA PASCAL (sm_61) DRIVER REQUIREMENT
+═══════════════════════════════════════════════════════════════════════════════
+1. Current NVIDIA drivers (590+ / R595+) WILL NOT WORK with Pascal (sm_61).
+   You MUST use CUDA 12.8 or 12.9 (&lt; 13.0).
+
+2. Multi-GPU GeForce GTX / Titan (GTX 1070, GTX 1080, GTX 1080 Ti, Titan Xp)
+   MUST use nvdriver to enable direct BAR1 P2P:
+     • Linux   : https://github.com/nvdriver/nvdriver
+     • Windows : https://github.com/nvdriver/nvdriver-windows
+   Hardware-verified on dual GTX 1080 Ti running Qwen4-35B-A3B-Pascal-GP102-sFNX-Race
+   at &gt;110 tok/s in Q4.
+
+3. Factory NVIDIA 580 LTS drivers are supported ONLY for Quadro / Tesla cards
+   (P4000, P5000, P6000, P40) or single-GPU Pascal setups.
+
+⚡ INKLING-2-MINI ARCHITECTURE &amp; ENDPOINTS
+───────────────────────────────────────────────────────────────────────────────
+• Architecture : inkling2_loop — 24 physical / 48 virtual looped layers,
+                 128 routed experts (top-8), SiTU, AttnRes, SWA + Global, DSpark
+• OpenAI API   : POST /v1/chat/completions  |  GET /v1/models
+• Telemetry    : GET /health  |  GET /metrics  |  GET /api/driver-check
+• Default Port : 8098 (does not collide with Q4R on :8099)
+• Effort Map   : none (0.0), minimal (0.1), low (0.2), medium (0.7),
+                 high (0.9), xhigh (0.99), max (0.99)</pre>
+    </div>
+  </section>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const STORAGE_SYS = 'inkling2_sys_prompt';
+const STORAGE_CFG = 'inkling2_custom_cfg';
+const DEFAULT_SYS = 'You are Inkling-2-Mini running locally on NVIDIA Pascal sm_61 GPUs via sfnx-inkling2-pascal. Be accurate, concise, and direct.';
+
+let messages = [];
+let abortCtrl = null;
+let lastReply = '';
+let detectedModel = 'inkling-2-mini-pascal';
+
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove('show'), 2800);
+}
+
+function esc(s) {
+  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function renderMd(text) {
+  const parts = String(text || '').split(/(```[\s\S]*?```)/g);
+  return parts.map(p => {
+    if (p.startsWith('```') && p.endsWith('```')) {
+      const inner = p.slice(3, -3);
+      const nl = inner.indexOf('\n');
+      const lang = nl >= 0 ? inner.slice(0, nl).trim() : 'code';
+      const code = nl >= 0 ? inner.slice(nl + 1) : inner;
+      return `<div class="code-wrap"><div class="code-hdr"><span>${esc(lang||'code')}</span><button type="button" class="btn" style="padding:1px 6px;font-size:11px" onclick="navigator.clipboard.writeText(decodeURIComponent('${encodeURIComponent(code)}'));toast('Copied code')">Copy</button></div><pre><code>${esc(code)}</code></pre></div>`;
+    }
+    return esc(p)
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\n/g, '<br>');
+  }).join('');
+}
+
+function updateVramFit() {
+  const modelGib = parseFloat($('s-model-size').value) || 19.62;
+  const ncard = Math.max(1, parseInt($('s-ncard').value, 10) || 2);
+  const ctx = parseInt($('s-ctx').value, 10) || 32768;
+  const kv8 = $('s-kv8').value === 'true';
+  const dspark = $('s-dspark-en').checked;
+  const reserve = parseInt($('s-reserve').value, 10) || 1024;
+  const cardVram = parseInt($('s-cardvram').value, 10) || 24576;
+  const expRam = parseFloat($('s-expram').value);
+
+  const weightsCard = Math.max(0, (modelGib - 0.48) * 1024 / ncard);
+  const kvDim = 1024 / ncard;
+  const bpe = kv8 ? 1.03125 : 2.0;
+  const kvCard = (40 * 1040 * kvDim * 2 * bpe + 8 * ctx * kvDim * 2 * bpe) / (1024 * 1024);
+  const dsCard = dspark ? (335 / ncard + 45) : 0;
+  const workCard = 340;
+  const spill = expRam > 0 ? (expRam * 1024 / ncard) : 0;
+  const effW = Math.max(weightsCard - spill, weightsCard * 0.25);
+  const used = Math.round(effW + kvCard + dsCard + workCard);
+  const usable = Math.max(512, cardVram - reserve);
+  const pct = Math.min(100, Math.round((used / cardVram) * 100));
+
+  let mode = '100% VRAM';
+  let cls = '';
+  if (used > usable) {
+    const needRam = (((used - usable) * ncard) / 1024 + 0.5).toFixed(1);
+    if (parseFloat(needRam) <= modelGib * 0.72) {
+      mode = `Auto ExpertCache (~${needRam} GiB RAM)`;
+      cls = 'warn';
+    } else {
+      mode = 'OVER VRAM — lower ctx/quant or add GPUs';
+      cls = 'err';
+    }
+  }
+  $('vram-fit-title').textContent = `Per-Card VRAM Fit (${ncard}× ${(cardVram/1024).toFixed(0)} GB): ~${used.toLocaleString()} / ${cardVram.toLocaleString()} MiB (${pct}%)`;
+  $('vram-fit-mode').textContent = mode;
+  $('vram-fit-bar').style.width = pct + '%';
+  $('vram-fit-bar').className = 'bar-fill ' + cls;
+  $('vram-fit-detail').textContent = `Weights: ${Math.round(effW)} MiB · KV (${kv8?'KV8':'FP16'} ${ctx/1024}K): ${Math.round(kvCard)} MiB · DSpark: ${Math.round(dsCard)} MiB · Workspace: ${workCard} MiB · Reserve: ${reserve} MiB · Free: ${Math.round(cardVram - used)} MiB`;
+}
+
+function collectSettings() {
+  return {
+    model: $('s-model').value.trim(),
+    dspark_enabled: $('s-dspark-en').checked,
+    dspark: $('s-dspark').value.trim(),
+    dspark_block: parseInt($('s-dblock').value, 10) || 8,
+    min_drafts: parseInt($('s-mindraft').value, 10) || 1,
+    dspark_p_min: parseFloat($('s-pmin').value) || 0.0,
+    dspark_p_cum: parseFloat($('s-pcum').value) || 0.0,
+    cuda_graphs: $('s-graphs').checked,
+    phase_trace: $('s-phase').checked,
+    max_ctx: parseInt($('s-ctx').value, 10) || 32768,
+    kv8: $('s-kv8').value === 'true',
+    batch_lanes: parseInt($('s-batch').value, 10) || 1,
+    pf_c: parseInt($('s-pfc').value, 10) || 128,
+    ncard: parseInt($('s-ncard').value, 10) || 2,
+    cuda_visible_devices: $('s-gpumask').value.trim(),
+    p2p_mode: $('s-p2p').value,
+    ring_f32: $('s-ringf32').checked,
+    gpu_reserve_mib: parseInt($('s-reserve').value, 10) || 1024,
+    expert_ram_gib: parseFloat($('s-expram').value),
+    arena: $('s-arena').checked,
+    route_profile: $('s-route').value.trim(),
+    host: $('s-host').value.trim() || '127.0.0.1',
+    port: parseInt($('s-port').value, 10) || 8098,
+    api_key: $('s-apikey').value,
+    sampling: {
+      temperature: parseFloat($('s-temp').value) || 0.6,
+      think_temperature: parseFloat($('s-ttemp').value) || 0.6,
+      answer_temperature: parseFloat($('s-atemp').value) || 0.0,
+      top_p: parseFloat($('s-topp').value) || 0.95,
+      top_k: parseInt($('s-topk').value, 10) || 50,
+      min_p: parseFloat($('s-minp').value) || 0.0,
+      repeat_penalty: parseFloat($('s-rep').value) || 1.0,
+      presence_penalty: parseFloat($('s-pres').value) || 0.0,
+      frequency_penalty: parseFloat($('s-freq').value) || 0.0,
+      penalty_last_n: parseInt($('s-lastn').value, 10) || 64,
+      seed: parseInt($('s-seed').value, 10) || 0,
+    },
+    max_tokens: parseInt($('s-maxtok').value, 10) || 4096,
+    thinking_budget_tokens: parseInt($('s-tbudget').value, 10) || 16384,
+    stop_seqs: $('s-stop').value.split(',').map(s => s.trim()).filter(Boolean),
+    tool_calling: $('s-tools').checked,
+    structured_json: $('s-json').checked,
+  };
+}
+
+function renderChat() {
+  const box = $('chat-stream');
+  if (!messages.length) {
+    box.innerHTML = `<div style="text-align:center;margin:auto;color:var(--muted);max-width:560px">
+      <h3>⚡ Inkling 2 Pascal Studio</h3>
+      <p>Pure Pascal <code>sm_61</code> GP104/GP102 engine + DSpark speculative decoding. Pick a Reasoning Effort (<code>none..max</code>) above and start chatting.</p>
+    </div>`;
+    return;
+  }
+  const showThink = $('show-think').checked;
+  box.innerHTML = messages.map(m => {
+    if (m.role === 'user') {
+      return `<div class="msg user"><div class="msg-head"><strong>You</strong></div><div>${renderMd(m.content)}</div></div>`;
+    }
+    const thinkHtml = (showThink && m.thinking)
+      ? `<details class="think-box" open><summary>🧠 Thinking Trace</summary><pre class="think-pre">${esc(m.thinking)}</pre></details>`
+      : (!showThink && m.thinking ? `<div class="think-box">🧠 Reasoned silently (${m.thinking.length} chars)</div>` : '');
+    const foot = m.footer ? `<div class="msg-footer">${esc(m.footer)}</div>` : '';
+    return `<div class="msg assistant"><div class="msg-head"><strong>Inkling-2</strong><span>${esc(m.effort||'')}</span></div>${thinkHtml}<div>${renderMd(m.content)}</div>${foot}</div>`;
+  }).join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+async function sendPrompt() {
+  const txt = $('prompt-in').value.trim();
+  if (!txt || abortCtrl) return;
+  $('prompt-in').value = '';
+  messages.push({ role: 'user', content: txt });
+  const asst = { role: 'assistant', content: '', thinking: '', effort: $('effort-sel').value, footer: '' };
+  messages.push(asst);
+  renderChat();
+
+  const cfg = collectSettings();
+  const sys = ($('sys-prompt-ta').value || DEFAULT_SYS).trim();
+  const apiMsgs = [{ role: 'system', content: sys }];
+  for (const m of messages.slice(0, -1)) {
+    apiMsgs.push({ role: m.role, content: m.content });
+  }
+
+  const payload = {
+    model: detectedModel,
+    stream: true,
+    reasoning_effort: $('effort-sel').value,
+    max_tokens: cfg.max_tokens,
+    thinking_budget_tokens: cfg.thinking_budget_tokens,
+    temperature: cfg.sampling.temperature,
+    think_temperature: cfg.sampling.think_temperature,
+    answer_temperature: cfg.sampling.answer_temperature,
+    top_p: cfg.sampling.top_p,
+    top_k: cfg.sampling.top_k,
+    min_p: cfg.sampling.min_p,
+    repeat_penalty: cfg.sampling.repeat_penalty,
+    presence_penalty: cfg.sampling.presence_penalty,
+    frequency_penalty: cfg.sampling.frequency_penalty,
+    penalty_last_n: cfg.sampling.penalty_last_n,
+    seed: cfg.sampling.seed,
+    messages: apiMsgs,
+  };
+  if (cfg.stop_seqs.length) payload.stop = cfg.stop_seqs;
+  if (cfg.structured_json) payload.response_format = { type: 'json_object' };
+
+  abortCtrl = new AbortController();
+  $('send-btn').disabled = true;
+  $('stop-gen-btn').disabled = false;
+
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (cfg.api_key) headers['Authorization'] = 'Bearer ' + cfg.api_key;
+    const res = await fetch('/v1/chat/completions', {
+      method: 'POST', headers, body: JSON.stringify(payload), signal: abortCtrl.signal
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith('data: ')) continue;
+        const data = line.slice(6);
+        if (data === '[DONE]') break;
+        try {
+          const obj = JSON.parse(data);
+          if (obj.error) { asst.content += `\n[Error: ${obj.error.message}]`; break; }
+          const d = obj.choices?.[0]?.delta;
+          if (d?.reasoning_content) asst.thinking += d.reasoning_content;
+          if (d?.content) asst.content += d.content;
+          if (obj.timings) {
+            const t = obj.timings;
+            const rt = obj.usage?.reasoning_tokens || 0;
+            const acc = t.dspark_acc ? ` | DSpark: ${(t.dspark_acc*100).toFixed(0)}% (${(t.dspark_tok_per_rd||0).toFixed(1)} t/rd)` : '';
+            asst.footer = `[⚡ Decode: ${(t.predicted_per_second||0).toFixed(1)} tok/s | PP: ${(t.prompt_per_second||0).toFixed(0)} tok/s${acc} | Think: ${rt} tok]`;
+          }
+          renderChat();
+        } catch (_) {}
+      }
+    }
+    lastReply = asst.content;
+  } catch (err) {
+    if (err.name !== 'AbortError') asst.content += `\n[Error: ${err.message}]`;
+    renderChat();
+  } finally {
+    abortCtrl = null;
+    $('send-btn').disabled = false;
+    $('stop-gen-btn').disabled = true;
+    refreshHealth();
+  }
+}
+
+async function refreshHealth() {
+  try {
+    const r = await fetch('/health');
+    const h = await r.json();
+    detectedModel = h.model || detectedModel;
+    const dot = $('srv-dot');
+    dot.className = 'dot ' + (h.ready ? 'online' : (h.loaded ? 'loading' : 'error'));
+    $('srv-sub').textContent = `${h.ready ? 'Ready' : 'Standby'} · ${detectedModel} · ${Math.round((h.max_context||32768)/1024)}K ${h.kv8?'KV8':'FP16'} · :${h.port||8098}`;
+
+    const gpus = h.gpus || [];
+    if (gpus[0]) {
+      const g = gpus[0];
+      const pct = Math.min(100, Math.round((g.used_mib / Math.max(1, g.total_mib)) * 100));
+      $('m-gpu0').textContent = `${g.used_mib}/${g.total_mib} MiB · ${g.temp_c}°C · ${g.power_w}W`;
+      $('b-gpu0').style.width = pct + '%';
+    }
+    if (gpus[1]) {
+      $('m-gpu1-box').style.display = '';
+      const g = gpus[1];
+      const pct = Math.min(100, Math.round((g.used_mib / Math.max(1, g.total_mib)) * 100));
+      $('m-gpu1').textContent = `${g.used_mib}/${g.total_mib} MiB · ${g.temp_c}°C · ${g.power_w}W`;
+      $('b-gpu1').style.width = pct + '%';
+    } else {
+      $('m-gpu1-box').style.display = 'none';
+    }
+
+    const da = h.driver_audit || {};
+    $('m-drv').textContent = `${da.badge || h.driver || 'n/a'} · ${h.transport || 'auto'}`;
+    const lt = h.last_timings || {};
+    $('m-tps').textContent = `${(lt.predicted_per_second||0).toFixed(1)} tok/s · PP ${(lt.prompt_per_second||0).toFixed(0)}`;
+    $('m-dspark').textContent = h.dspark_enabled
+      ? `${((lt.dspark_acc||0)*100).toFixed(0)}% (${(lt.dspark_tok_per_rd||0).toFixed(1)} tok/rd)`
+      : 'Disabled';
+    renderDriverBanner(da);
+  } catch (err) {
+    $('srv-dot').className = 'dot error';
+    $('srv-sub').textContent = 'Offline — start server via serve/inkling_ctl.sh';
+  }
+}
+
+function renderDriverBanner(da) {
+  if (!da || !da.status) return;
+  const b = $('drv-banner');
+  b.className = 'driver-banner ' + (da.status === 'ok' ? 'ok' : (da.status === 'error' ? 'error' : ''));
+  $('drv-title').textContent = `Pascal Driver Audit: ${da.badge || da.status} (CUDA ${da.cuda_version || 'n/a'}, ${da.gpu_count || 0} GPU(s))`;
+  const gList = (da.gpus || []).map(g => `GPU ${g.index}: ${g.name} (${g.used_mib}/${g.total_mib} MiB, ${g.temp_c}°C, ${g.power_w}W)`).join('<br>');
+  const msgs = (da.messages || []).map(m => `<div>• ${esc(m)}</div>`).join('');
+  $('drv-details').innerHTML = `${msgs}<div style="margin-top:6px;font-family:var(--mono);font-size:12px">${gList}</div>`;
+}
+
+// Wire events
+document.querySelectorAll('.tab-btn').forEach(btn => btn.addEventListener('click', () => {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+  btn.classList.add('active');
+  $('tab-' + btn.dataset.tab).classList.add('active');
+}));
+
+$('theme-btn').addEventListener('click', () => {
+  document.body.classList.toggle('light');
+  $('theme-btn').textContent = document.body.classList.contains('light') ? '🌙 Dark' : '☀️ Light';
+});
+$('refresh-btn').addEventListener('click', refreshHealth);
+$('recheck-drv-btn').addEventListener('click', async () => {
+  const r = await fetch('/api/driver-check'); renderDriverBanner(await r.json()); toast('Driver audit refreshed');
+});
+$('send-btn').addEventListener('click', sendPrompt);
+$('stop-gen-btn').addEventListener('click', () => { if (abortCtrl) abortCtrl.abort(); });
+$('prompt-in').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendPrompt(); } });
+$('show-think').addEventListener('change', renderChat);
+$('clear-btn').addEventListener('click', () => { messages = []; lastReply = ''; renderChat(); toast('Chat cleared'); });
+$('copy-last-btn').addEventListener('click', () => { if (lastReply) { navigator.clipboard.writeText(lastReply); toast('Copied last reply'); } });
+document.querySelectorAll('.chip[data-chip]').forEach(c => c.addEventListener('click', () => {
+  $('prompt-in').value = c.dataset.chip + $('prompt-in').value; $('prompt-in').focus();
+}));
+document.querySelectorAll('.sys-preset').forEach(b => b.addEventListener('click', () => { $('sys-prompt-ta').value = b.dataset.sys; }));
+$('save-sys-btn').addEventListener('click', () => { localStorage.setItem(STORAGE_SYS, $('sys-prompt-ta').value); toast('Saved system prompt'); });
+$('save-prof-btn').addEventListener('click', () => { localStorage.setItem(STORAGE_CFG, JSON.stringify(collectSettings())); toast('Saved custom profile'); });
+$('reset-def-btn').addEventListener('click', () => { localStorage.removeItem(STORAGE_CFG); location.reload(); });
+
+$('apply-mode-btn').addEventListener('click', async () => {
+  const profile = $('mode-sel').value;
+  await fetch('/api/mode', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ action: 'switch', profile }) });
+  toast(`Switching server to ${profile}…`);
+});
+$('stop-srv-btn').addEventListener('click', async () => {
+  await fetch('/api/mode', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ action: 'stop' }) });
+  toast('Stopping Inkling-2 server…');
+});
+$('apply-custom-btn').addEventListener('click', async () => {
+  const cfg = collectSettings();
+  localStorage.setItem(STORAGE_CFG, JSON.stringify(cfg));
+  await fetch('/api/mode', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ action: 'custom', config: cfg }) });
+  toast('Applying custom profile & restarting server…');
+});
+
+['s-model-size','s-ncard','s-ctx','s-kv8','s-dspark-en','s-reserve','s-cardvram','s-expram'].forEach(id => {
+  $(id).addEventListener('change', updateVramFit);
+  $(id).addEventListener('input', updateVramFit);
+});
+
+$('sys-prompt-ta').value = localStorage.getItem(STORAGE_SYS) || DEFAULT_SYS;
+renderChat();
+updateVramFit();
+refreshHealth();
+setInterval(refreshHealth, 3500);
+</script>
+</body>
+</html>

@@ -1,0 +1,359 @@
+{
+  "schema_version": "1.0",
+  "dataset_name": "inkling2_pascal_parity_50",
+  "description": "Deterministic 50-prompt parity suite for comparing sfnx-inkling2-pascal (bin/ink_run) greedy tokens and logits against llama.cpp reference.",
+  "default_max_tokens": 64,
+  "quick_ids": ["P01", "P06", "P16", "P21", "P41"],
+  "prompts": [
+    {
+      "id": "P01",
+      "category": "math",
+      "quick": true,
+      "max_tokens": 64,
+      "prompt": "Compute (17 * 23) + (144 / 12) - 9 step by step, then state the final integer."
+    },
+    {
+      "id": "P02",
+      "category": "math",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Find the remainder when 2^12 is divided by 13. Show your calculation clearly."
+    },
+    {
+      "id": "P03",
+      "category": "math",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Solve the linear system: 3x + 2y = 16 and x - y = 2. Give exact values for x and y."
+    },
+    {
+      "id": "P04",
+      "category": "math",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Write the prime factorization of 2304 and verify the product."
+    },
+    {
+      "id": "P05",
+      "category": "math",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Convert the hexadecimal value 0x1A4F into decimal and binary."
+    },
+    {
+      "id": "P06",
+      "category": "code_gen",
+      "quick": true,
+      "max_tokens": 64,
+      "prompt": "Write a concise Python function `binary_search(arr, target)` that returns the index of target or -1 if absent."
+    },
+    {
+      "id": "P07",
+      "category": "code_gen",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Write a C++17 inline function `uint32_t next_pow2(uint32_t x)` using bit shifts with no UB on x=0."
+    },
+    {
+      "id": "P08",
+      "category": "code_gen",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Write a Python function `merge_intervals(intervals)` that merges overlapping [start, end] pairs."
+    },
+    {
+      "id": "P09",
+      "category": "code_gen",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Write a CUDA warp-level float sum reduction helper using `__shfl_down_sync(0xffffffffu, val, offset)`."
+    },
+    {
+      "id": "P10",
+      "category": "code_gen",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Implement a Python generator `chunked(seq, size)` that yields slices of length `size`."
+    },
+    {
+      "id": "P11",
+      "category": "code_debug",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Spot the bug in `for (size_t i = n - 1; i >= 0; --i) sum += a[i];` and provide the fixed C++ loop."
+    },
+    {
+      "id": "P12",
+      "category": "code_debug",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Why does acquiring mutex A then B in thread 1 and B then A in thread 2 risk deadlock? Give a one-line fix."
+    },
+    {
+      "id": "P13",
+      "category": "code_debug",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Explain why `(1e8f + 1.0f) - 1e8f` loses precision in IEEE-754 float32 and how Kahan summation helps."
+    },
+    {
+      "id": "P14",
+      "category": "code_debug",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Fix this vulnerable Python SQLite query: `cur.execute(f\"SELECT * FROM users WHERE name='{user}'\")`."
+    },
+    {
+      "id": "P15",
+      "category": "code_debug",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "In C++, what happens if `delete` is called on a pointer allocated with `new int[10]`? State the correct operator."
+    },
+    {
+      "id": "P16",
+      "category": "reasoning",
+      "quick": true,
+      "max_tokens": 64,
+      "prompt": "All servers in Rack A have ECC RAM. Machine X is in Rack A. Machine Y does not have ECC RAM. What can we deduce about X and Y?"
+    },
+    {
+      "id": "P17",
+      "category": "reasoning",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Three tasks take 4s, 7s, and 9s on a single CPU core. In what order should they run to minimize average completion time?"
+    },
+    {
+      "id": "P18",
+      "category": "reasoning",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Alice is taller than Bob. Charlie is shorter than Bob. Dana is taller than Alice. List all four from shortest to tallest."
+    },
+    {
+      "id": "P19",
+      "category": "reasoning",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "A directed graph has edges A->B, B->C, C->D, and B->E. List every node reachable from B in at most two hops."
+    },
+    {
+      "id": "P20",
+      "category": "reasoning",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "If a train leaves at 14:35 and arrives at 17:10 the same day, how many minutes did the trip take?"
+    },
+    {
+      "id": "P21",
+      "category": "structured",
+      "quick": true,
+      "max_tokens": 64,
+      "prompt": "Return strictly valid JSON with keys `gpu`, `arch`, and `vram_gib` for an NVIDIA Quadro P6000 (Pascal sm_61, 24 GiB)."
+    },
+    {
+      "id": "P22",
+      "category": "structured",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Convert this CSV row to a JSON object:\nid,quant,size_gib\n1,Q4_1,14.98"
+    },
+    {
+      "id": "P23",
+      "category": "structured",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Output a single JSON tool call object with `name`: \"check_sha256\" and `arguments`: {\"path\": \"model.gguf\"}."
+    },
+    {
+      "id": "P24",
+      "category": "structured",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Write a 5-line YAML snippet defining a service named `inkling` on host `127.0.0.1` and port `8098`."
+    },
+    {
+      "id": "P25",
+      "category": "structured",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Write a regular expression that matches GGUF tensor names of the form `blk.<digits>.ffn_down_exps.weight`."
+    },
+    {
+      "id": "P26",
+      "category": "systems",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Explain what the Pascal sm_61 `__dp4a(a, b, c)` intrinsic computes in a single instruction."
+    },
+    {
+      "id": "P27",
+      "category": "systems",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Calculate the approximate unidirectional payload bandwidth in GB/s of a PCIe 3.0 x16 link (8 GT/s, 128b/130b encoding)."
+    },
+    {
+      "id": "P28",
+      "category": "systems",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "In a Mixture-of-Experts layer with 128 experts and top-8 routing, what fraction of expert weights are active per token?"
+    },
+    {
+      "id": "P29",
+      "category": "systems",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Compare sliding-window attention (window=1024) against full global attention in terms of KV cache memory at context 32768."
+    },
+    {
+      "id": "P30",
+      "category": "systems",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Why does Q4_1 store both a scale `d` and a minimum `m` per 32-element block while Q4_0 stores only a scale `d`?"
+    },
+    {
+      "id": "P31",
+      "category": "text_ops",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "Reverse the characters of the string `PASCAL_SM61` exactly and print only the reversed string."
+    },
+    {
+      "id": "P32",
+      "category": "text_ops",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "Sort these five words in strict alphabetical order, separated by commas: zebra, alpha, delta, gamma, beta."
+    },
+    {
+      "id": "P33",
+      "category": "text_ops",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "Count how many times the letter `s` (case-insensitive) appears in the word `Mississippi`."
+    },
+    {
+      "id": "P34",
+      "category": "text_ops",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "Is the phrase `never odd or even` a palindrome when spaces are ignored? Answer Yes or No and explain briefly."
+    },
+    {
+      "id": "P35",
+      "category": "text_ops",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "Extract the first letter of each word in `Sliding Window Attention Kernel` to form an uppercase acronym."
+    },
+    {
+      "id": "P36",
+      "category": "multilingual",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Translate the English sentence 'The matrix multiplication finished without errors.' into French and Spanish."
+    },
+    {
+      "id": "P37",
+      "category": "multilingual",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Translate 'Guten Morgen, das System ist bereit.' from German to English."
+    },
+    {
+      "id": "P38",
+      "category": "multilingual",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Briefly explain the meaning of the Japanese term '改善' (kaizen) in software engineering."
+    },
+    {
+      "id": "P39",
+      "category": "multilingual",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Evaluate the mathematical statement: ∑_{i=1}^{5} i² = 55. Is this true or false? Show each term."
+    },
+    {
+      "id": "P40",
+      "category": "multilingual",
+      "quick": false,
+      "max_tokens": 64,
+      "prompt": "Format a 2-column Markdown table mapping `Q4_K` -> `144 B / 256` and `Q4_1` -> `20 B / 32`."
+    },
+    {
+      "id": "P41",
+      "category": "boundary_conv",
+      "quick": true,
+      "max_tokens": 64,
+      "prompt": "Continue the exact 4-element periodic sequence for 8 more items: A1, B2, C3, D4, A1, B2, C3, D4,"
+    },
+    {
+      "id": "P42",
+      "category": "boundary_conv",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "Key table: K01=amber, K02=cobalt, K03=crimson, K04=emerald, K05=indigo, K06=ochre, K07=silver, K08=violet. What is the value of K06?"
+    },
+    {
+      "id": "P43",
+      "category": "boundary_conv",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "Repeat this exact identifier verbatim with no changes: `blk.17.loop_ffn_ctrl_forget.weight`."
+    },
+    {
+      "id": "P44",
+      "category": "boundary_conv",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "Check whether the bracket sequence `([{}()])[{}]` is balanced. Reply Balanced or Unbalanced."
+    },
+    {
+      "id": "P45",
+      "category": "boundary_conv",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "Give the next three Fibonacci numbers after 1, 1, 2, 3, 5, 8, 13, 21, 34."
+    },
+    {
+      "id": "P46",
+      "category": "instruction_qa",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "Name three chemical elements whose symbols are a single letter. Use a numbered list of exactly three items."
+    },
+    {
+      "id": "P47",
+      "category": "instruction_qa",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "Convert 100 degrees Celsius to Kelvin and Fahrenheit."
+    },
+    {
+      "id": "P48",
+      "category": "instruction_qa",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "In one sentence of fewer than 20 words, explain what a SHA-256 checksum verifies."
+    },
+    {
+      "id": "P49",
+      "category": "instruction_qa",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "Which planet in our solar system has the largest number of rings visible from Earth? Answer with the planet's name."
+    },
+    {
+      "id": "P50",
+      "category": "instruction_qa",
+      "quick": false,
+      "max_tokens": 48,
+      "prompt": "What is the exact value of 15341.89 MiB divided by 1024, rounded to two decimal places in GiB?"
+    }
+  ]
+}

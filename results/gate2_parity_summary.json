@@ -1,0 +1,212 @@
+{
+  "Q8_0": {
+    "model": "/mnt/storage_8tb_linux/models/gguf/Inkling-2-Mini-Q8_0/Inkling-2-Mini-Q8_0.gguf",
+    "prompts": {
+      "P_CODE": {
+        "n_compared": 64,
+        "matched": 64,
+        "agree_pct": 100.0,
+        "first_div": null,
+        "step0": {
+          "ref_top1": 3828,
+          "cand_top1": 3828,
+          "top1_match": true,
+          "max_logprob_diff": 0.47223,
+          "prob_cos": 0.9991296,
+          "kl_top32": 0.002334
+        }
+      },
+      "P_MATH": {
+        "n_compared": 64,
+        "matched": 64,
+        "agree_pct": 100.0,
+        "first_div": null,
+        "step0": {
+          "ref_top1": 12,
+          "cand_top1": 12,
+          "top1_match": true,
+          "max_logprob_diff": 0.3455,
+          "prob_cos": 0.9989677,
+          "kl_top32": 0.00554
+        }
+      }
+    }
+  },
+  "Q6_K": {
+    "model": "/mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Q6_K.gguf",
+    "prompts": {
+      "P_CODE": {
+        "n_compared": 64,
+        "matched": 64,
+        "agree_pct": 100.0,
+        "first_div": null,
+        "step0": {
+          "ref_top1": 3828,
+          "cand_top1": 3828,
+          "top1_match": true,
+          "max_logprob_diff": 0.5216,
+          "prob_cos": 0.9985589,
+          "kl_top32": 0.003465
+        }
+      },
+      "P_MATH": {
+        "n_compared": 64,
+        "matched": 64,
+        "agree_pct": 100.0,
+        "first_div": null,
+        "step0": {
+          "ref_top1": 12,
+          "cand_top1": 12,
+          "top1_match": true,
+          "max_logprob_diff": 0.96538,
+          "prob_cos": 0.9958188,
+          "kl_top32": 0.026169
+        }
+      }
+    }
+  },
+  "P6000-Optimum": {
+    "model": "/mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf",
+    "prompts": {
+      "P_CODE": {
+        "n_compared": 64,
+        "matched": 64,
+        "agree_pct": 100.0,
+        "first_div": null,
+        "step0": {
+          "ref_top1": 3828,
+          "cand_top1": 3828,
+          "top1_match": true,
+          "max_logprob_diff": 0.59559,
+          "prob_cos": 0.9981443,
+          "kl_top32": 0.00639
+        }
+      },
+      "P_MATH": {
+        "n_compared": 64,
+        "matched": 64,
+        "agree_pct": 100.0,
+        "first_div": null,
+        "step0": {
+          "ref_top1": 12,
+          "cand_top1": 12,
+          "top1_match": true,
+          "max_logprob_diff": 0.40785,
+          "prob_cos": 0.9993936,
+          "kl_top32": 0.003995
+        }
+      }
+    }
+  },
+  "GP104-Q4_1": {
+    "model": "/mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_1.gguf",
+    "prompts": {
+      "P_CODE": {
+        "n_compared": 64,
+        "matched": 64,
+        "agree_pct": 100.0,
+        "first_div": null,
+        "step0": {
+          "ref_top1": 3828,
+          "cand_top1": 3828,
+          "top1_match": true,
+          "max_logprob_diff": 0.39399,
+          "prob_cos": 0.9989291,
+          "kl_top32": 0.004109
+        }
+      },
+      "P_MATH": {
+        "n_compared": 64,
+        "matched": 64,
+        "agree_pct": 100.0,
+        "first_div": null,
+        "step0": {
+          "ref_top1": 12,
+          "cand_top1": 12,
+          "top1_match": true,
+          "max_logprob_diff": 0.44806,
+          "prob_cos": 0.9994159,
+          "kl_top32": 0.003527
+        }
+      }
+    },
+    "mode_HOST_UVA": {
+      "n_compared": 64,
+      "matched": 64,
+      "agree_pct": 100.0,
+      "first_div": null,
+      "step0": {
+        "ref_top1": 3828,
+        "cand_top1": 3828,
+        "top1_match": true,
+        "max_logprob_diff": 0.39399,
+        "prob_cos": 0.9989291,
+        "kl_top32": 0.004109
+      },
+      "stdout": "run 1/1: pp=27 tok (163.31 tok/s) | tg=64 tok (45.24 tok/s) | dspark_acc=0.00% (rounds=0)\nMEDIAN (1 runs): pp=163.31 tok/s | tg=45.24 tok/s | dspark_acc=0.00%"
+    },
+    "mode_KV8": {
+      "n_compared": 64,
+      "matched": 64,
+      "agree_pct": 100.0,
+      "first_div": null,
+      "step0": {
+        "ref_top1": 3828,
+        "cand_top1": 3828,
+        "top1_match": true,
+        "max_logprob_diff": 0.36621,
+        "prob_cos": 0.9998668,
+        "kl_top32": 0.001492
+      },
+      "stdout": "run 1/1: pp=27 tok (185.70 tok/s) | tg=64 tok (57.31 tok/s) | dspark_acc=0.00% (rounds=0)\nMEDIAN (1 runs): pp=185.70 tok/s | tg=57.31 tok/s | dspark_acc=0.00%"
+    },
+    "mode_DSpark": {
+      "n_compared": 64,
+      "matched": 64,
+      "agree_pct": 100.0,
+      "first_div": null,
+      "step0": {
+        "ref_top1": 3828,
+        "cand_top1": 3828,
+        "top1_match": true,
+        "max_logprob_diff": 0.39399,
+        "prob_cos": 0.9989291,
+        "kl_top32": 0.004109
+      },
+      "stdout": "run 1/1: pp=27 tok (180.78 tok/s) | tg=64 tok (111.38 tok/s) | dspark_acc=77.14% (rounds=10)\nMEDIAN (1 runs): pp=180.78 tok/s | tg=111.38 tok/s | dspark_acc=77.14%"
+    }
+  },
+  "GP104-Q4_0": {
+    "model": "/mnt/nvme_storage/models/gguf/Inkling-2-Mini/Inkling-2-Mini-Pascal-GP104-Q4_0.gguf",
+    "prompts": {
+      "P_CODE": {
+        "n_compared": 64,
+        "matched": 64,
+        "agree_pct": 100.0,
+        "first_div": null,
+        "step0": {
+          "ref_top1": 3828,
+          "cand_top1": 3828,
+          "top1_match": true,
+          "max_logprob_diff": 0.5571,
+          "prob_cos": 0.9965611,
+          "kl_top32": 0.013277
+        }
+      },
+      "P_MATH": {
+        "n_compared": 64,
+        "matched": 64,
+        "agree_pct": 100.0,
+        "first_div": null,
+        "step0": {
+          "ref_top1": 12,
+          "cand_top1": 12,
+          "top1_match": true,
+          "max_logprob_diff": 0.17056,
+          "prob_cos": 0.9996384,
+          "kl_top32": 0.001097
+        }
+      }
+    }
+  }
+}

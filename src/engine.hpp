@@ -1,0 +1,220 @@
+// engine.hpp — Pure-Pascal sm_61 Inkling-2-Mini inference engine (48 virtual layers,
+// CUDA Graphs, FP16 / KV8 paged KV cache, rollback-safe short-conv snapshots, DSpark speculation).
+#pragma once
+
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "dspark.hpp"
+#include "model.hpp"
+
+namespace ink {
+
+struct EngineOpts {
+    int max_ctx = 32768;
+    bool kv8 = false;               // INT8 per-head KV cache (halves KV VRAM for 8GB/16GB GP104)
+    bool ring_f32 = false;          // INK_RING_F32=1: exact FP32 AllReduce wire
+    bool cuda_graphs = true;        // capture CUDA Graphs for T=1..8 decode/verify windows
+    bool phase_trace = false;       // INK_PHASE_TRACE=1: per-phase CUDA event profiling
+    bool route_count = false;       // record [24][128] expert selection histogram
+    int prefill_chunk = 128;        // PF_C chunk size (64, 128, or 256)
+};
+
+struct SamplingParams {
+    float temp = 0.0f;
+    float top_p = 1.0f;
+    int top_k = 50;
+    float min_p = 0.0f;
+    float repeat_penalty = 1.0f;
+    float presence_penalty = 0.0f;
+    float frequency_penalty = 0.0f;
+    int penalty_last_n = 64;
+    uint64_t seed = 0;
+};
+
+struct PhaseStats {
+    double attn_res_ms = 0.0;
+    double loop_ctrl_ms = 0.0;
+    double attn_proj_ms = 0.0;
+    double short_conv_ms = 0.0;
+    double attn_core_ms = 0.0;
+    double moe_route_ms = 0.0;
+    double moe_gu_ms = 0.0;
+    double moe_dn_ms = 0.0;
+    double ring_sync_ms = 0.0;
+    double lm_head_ms = 0.0;
+    int steps = 0;
+};
+
+// Per-card runtime workspace (allocated once in InklingEngine constructor)
+struct CardWork {
+    int dev = 0;
+    int card_idx = 0;
+    cudaStream_t st = nullptr;
+
+    // Ping-pong activation & AttnRes block buffers (replaces llama.cpp's 10.4 GiB static graph!)
+    // Max 8 saved AttnRes block outputs: [8, INK_MAXT, N_EMB] (~1.2 MiB)
+    float* cur = nullptr;               // [INK_MAXT * N_EMB]
+    float* prelude = nullptr;           // [INK_MAXT * N_EMB]
+    float* inp_sa = nullptr;            // [INK_MAXT * N_EMB]
+    float* ffn_inp = nullptr;           // [INK_MAXT * N_EMB]
+    float* block_bank = nullptr;        // [12 * INK_MAXT * N_EMB] (normalized block states)
+    float* prev_bank = nullptr;         // [4 * INK_MAXT * N_EMB] (previous loop pass blocks + out)
+    float* loop_msgs = nullptr;         // [4 * INK_MAXT * N_EMB]
+    float* qkv_inp[3] = {};             // [INK_MAXT * N_EMB] each (Q, K, V normed inputs)
+    float* ctrl_tmp = nullptr;          // [INK_MAXT * 2 * N_EMB]
+    float* ctrl_mid = nullptr;          // [INK_MAXT * LOOP_GATE_RANK]
+    float* ctrl_g = nullptr;            // [INK_MAXT * N_EMB]
+    float* ctrl_f = nullptr;            // [INK_MAXT * N_EMB]
+
+    // Quantized activation twins (Split int8 + float scale, reused for every GEMV/MoE)
+    int8_t* xq = nullptr;               // [INK_MAXT * 2 * N_EMB]
+    float* xd = nullptr;                // [INK_MAXT * (2 * N_EMB / 32)]
+    BlockQ8_1* xq81 = nullptr;          // [INK_MAXT * (N_EMB / 32)] (for Q4_K / Q6_K kernels)
+
+    // Attention scratch
+    float* q_buf = nullptr;             // [INK_MAXT * Q_DIM_CARD]
+    float* k_buf = nullptr;             // [INK_MAXT * KV_DIM_CARD]
+    float* v_buf = nullptr;             // [INK_MAXT * KV_DIM_CARD]
+    float* rel_buf = nullptr;           // [INK_MAXT * REL_DIM_CARD]
+    float* sink_buf = nullptr;          // [INK_MAXT * NQ_CARD]
+    float* rel_tab = nullptr;           // [INK_MAXT * NQ_CARD * (REL_EXTENT + 1)] (L2-resident!)
+    float* gate_buf = nullptr;          // [INK_MAXT * Q_DIM_CARD]
+    float* att_out = nullptr;           // [INK_MAXT * Q_DIM_CARD]
+    float* att_part = nullptr;          // split-K attention partials
+    float* conv_dyn_k = nullptr;        // [INK_MAXT * NKV_CARD * SCONV_K]
+    float* conv_dyn_v = nullptr;        // [INK_MAXT * NKV_CARD * SCONV_K]
+    float* tau_buf = nullptr;           // [INK_MAXT]
+
+    // MoE scratch
+    float* router_logits = nullptr;     // [INK_MAXT * N_EXP]
+    int* top_ids = nullptr;             // [INK_MAXT * TOP_K]
+    float* top_w = nullptr;             // [INK_MAXT * TOP_K]
+    float* moe_gu = nullptr;            // [INK_MAXT * TOP_K * 2 * FF_CARD_MAX]
+    int8_t* moe_hq = nullptr;           // [INK_MAXT * TOP_K * FF_CARD_MAX]
+    float* moe_hd = nullptr;            // [INK_MAXT * TOP_K * (FF_CARD_MAX / 32)]
+    int* moe_hsum = nullptr;            // [INK_MAXT * TOP_K * (FF_CARD_MAX / 32)] (for Q4_0/Q4_1!)
+    float* moe_out = nullptr;           // [INK_MAXT * TOP_K * N_EMB]
+    float* bo_buf = nullptr;            // [INK_MAXT * N_EMB]
+    int* moe_exp_cnt = nullptr;         // [N_EXP] unique-expert counts (T > 1 grouping)
+    int* moe_exp_pairs = nullptr;       // [N_EXP * 32] grouped pair indices (verify & prefill)
+
+    // LM head & argmax/top-k scratch
+    float* head_logits = nullptr;       // [INK_MAXT * n_vocab_card]
+    float* best_val = nullptr;          // [INK_MAXT]
+    int* best_idx = nullptr;            // [INK_MAXT]
+
+    // KV Cache across all 48 virtual slots:
+    //   - 40 SWA slots: circular [SWA_WINDOW + INK_MAXT, KV_DIM_CARD]
+    //   - 8 Global slots: [max_ctx, KV_DIM_CARD]
+    // FP16 mode uses kv_k16/kv_v16; KV8 mode uses kv_k8/kv_v8 + kv_ks/kv_vs!
+    bool kv8 = false;
+    int kv_cap[N_VIRT] = {};
+    __half* kv_k16[N_VIRT] = {};
+    __half* kv_v16[N_VIRT] = {};
+    int8_t* kv_k8[N_VIRT] = {};
+    int8_t* kv_v8[N_VIRT] = {};
+    __half* kv_ks[N_VIRT] = {};         // per-head fp16 scale [cap * NKV_CARD]
+    __half* kv_vs[N_VIRT] = {};
+
+    // Short-conv recurrent state across all 48 virtual slots (3 history tokens per channel):
+    // Channels per slot: K (KV_DIM_CARD) + V (KV_DIM_CARD) + attn_post (N_EMB) + ffn_post (N_EMB)
+    static constexpr int CONV_HIST_LEN = SCONV_K - 1;  // 3
+    static constexpr int CONV_CH_CARD = 2 * KV_DIM_CARD + 2 * N_EMB;
+    float* conv_state = nullptr;        // [N_VIRT * CONV_CH_CARD * CONV_HIST_LEN]
+    // Speculative rollback snapshots: stores state after each window token [INK_MAXT][N_VIRT * CONV_CH_CARD * 3]
+    float* conv_snap = nullptr;
+
+    // Control words updated before graph launch: [0]=pos0, [1]=ring_tag
+    int* ctl_dev = nullptr;
+    unsigned* tag_dev = nullptr;
+
+    // Pinned host staging for token embeddings & output argmax
+    float* host_emb = nullptr;          // [INK_MAXT * N_EMB]
+    float* host_best_val = nullptr;     // [INK_MAXT]
+    int* host_best_idx = nullptr;       // [INK_MAXT]
+
+    // CUDA graphs for T = 1..INK_MAXT
+    cudaGraphExec_t win_graphs[INK_MAXT + 1] = {};
+    unsigned* route_cnt = nullptr;      // [N_PHYS * N_EXP]
+
+    std::vector<void*> dev_allocs;
+    std::vector<void*> host_allocs;
+};
+
+class InklingEngine {
+public:
+    InklingEngine(InklingModel& model, const EngineOpts& opts = EngineOpts{});
+    ~InklingEngine();
+    InklingEngine(const InklingEngine&) = delete;
+    InklingEngine& operator=(const InklingEngine&) = delete;
+
+    void reset();
+    int pos() const { return pos_; }
+    int max_ctx() const { return opts_.max_ctx; }
+    const EngineOpts& opts() const { return opts_; }
+
+    // Prefill prompt tokens[0..N-1] via batched chunks (no logits required until final token).
+    void prefill(const std::vector<int>& tokens);
+
+    // Run T tokens (1 <= T <= INK_MAXT) and advance pos() by T. Returns greedy next token per row.
+    std::vector<int> window(const std::vector<int>& tokens);
+
+    // Speculative verify: runs T tokens without committing pos(); caller must call commit(keep) (1 <= keep <= T).
+    std::vector<int> verify(const std::vector<int>& tokens);
+    void commit(int keep);
+
+    // Read full unpadded logits [T * N_VOCAB_UNPAD] from the last window()/verify() call.
+    std::vector<float> last_logits(int T) const;
+
+    // Sample next token from row `row` (0..T-1) of the last window/verify logits using SamplingParams.
+    int sample_row(int row, const SamplingParams& sp, const std::vector<int>& history, uint64_t& rng) const;
+
+    // Attach optional DSpark speculative drafter
+    void dspark_attach(const DSpark& ds);
+    bool has_dspark() const { return ds_ != nullptr; }
+    void dspark_inject(int n_rows, int pos0);
+    void dspark_draft(int pos0, int anchor_tok, int block_size, std::vector<int>& out_drafts,
+                      float temp = 0.0f, uint64_t* rng_state = nullptr);
+
+    // Warm CUDA graphs for common window sizes (T = 1, 2, 4, 8)
+    void warm_graphs();
+
+    // Telemetry & diagnostics
+    std::vector<long> free_vram_mib() const;
+    std::vector<long> used_vram_mib() const;
+    std::vector<uint32_t> route_counts() const;
+    const PhaseStats& phase_stats() const { return pstats_; }
+    double last_window_ms = 0.0;
+    double last_prefill_ms = 0.0;
+    double last_dspark_ms = 0.0;
+
+    // Optional debug layer tap callback (card 0, called only when non-null, disables graphs)
+    std::function<void(const std::string&, int, int, const std::vector<float>&)> debug_dump;
+
+private:
+    InklingModel& m_;
+    EngineOpts opts_;
+    int pos_ = 0;
+    unsigned tag_ = 1;
+    int last_T_ = 0;
+    bool uncommitted_ = false;
+    std::vector<CardWork> cards_;
+    const DSpark* ds_ = nullptr;
+    std::vector<DSparkState> ds_states_;
+    PhaseStats pstats_;
+
+    std::vector<int> run_window_impl(const std::vector<int>& tokens, bool save_snaps, bool capture_taps);
+    void launch_card_window(int c, int T, bool save_snaps, bool capture_taps);
+    void launch_card_prefill_chunk(int c, int pos0, int C, const float* host_emb, bool capture_taps);
+    void check_ring_errors() const;
+};
+
+}  // namespace ink

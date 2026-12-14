@@ -1,0 +1,22 @@
+# Build artifacts & compiled binaries
+build/
+bin/
+*.o
+*.d
+*.so
+*.exe
+*.obj
+*.pdb
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Editor / OS / local runtime scratch
+*.swp
+*.swo
+.DS_Store
+.vscode/
+*.log
+tmp/
