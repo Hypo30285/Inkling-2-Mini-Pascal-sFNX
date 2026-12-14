@@ -227,10 +227,43 @@ All three Studio interfaces share live per-GPU VRAM/Temp/Watt telemetry, Pascal 
 
 ---
 
-## OpenAI API & Verification Commands
+## Standard OpenAI-Compatible API & Endpoint Hooks (`http://127.0.0.1:8098/v1`)
+
+`front/server.py` exposes standard **OpenAI-compatible HTTP endpoints**, **Prometheus metrics**, **CORS preflight**, optional **`Authorization: Bearer`** authentication, and local preset-control hooks out of the box — with zero external tokenizer downloads (vocab, merges, and chat template are extracted straight from the GGUF).
+
+### Built-In HTTP Endpoints
+
+| Method & Path | Purpose & Compatibility |
+| :--- | :--- |
+| **`POST /v1/chat/completions`** | Standard OpenAI Chat Completions — SSE streaming (`stream: true`) & non-streaming, OpenAI `tools` / `tool_calls`, `reasoning_content` + `reasoning_effort` (`none..max`, `auto`, or float `0.0..0.99`), `think_temperature` / `answer_temperature`, `thinking_budget_tokens`, `top_p`, `top_k`, `min_p`, penalties, `stop`, `seed`, plus `usage` & `timings` |
+| **`GET /v1/models`** | Standard OpenAI model discovery list (active model ID, `max_context`, supported `effort_levels`) |
+| **`GET /health`** | Live readiness JSON (loaded model, `max_context`, `BAR1_P2P`/`HOST_UVA` transport, Pascal driver audit, per-GPU VRAM/Temp/Watts, last timings) |
+| **`GET /metrics`** | **Prometheus** scrape endpoint (`inkling_decode_tokens_per_second`, `inkling_dspark_acceptance_rate`, per-GPU VRAM/Temp/Watts); append `?format=json` for JSON telemetry |
+| **`GET /api/driver-check`** | Live Pascal `sm_61` + `nvdriver` + CUDA `< 13.0` audit JSON |
+| **`GET /api/presets`** & **`GET /api/config`** | Enumerate all 9 `serve/*.json` hardware presets and active engine config |
+| **`POST /api/mode`** | Programmatic preset switcher / custom config applier / clean server stop (`{"profile":"2x1080ti-q4_1"}` or `{"action":"stop"}`) |
+| **`GET /`** | Built-in Browser Studio UI |
+
+> **Drop-In Client & Coding-Agent Compatibility:** Point any OpenAI-compatible client (**OpenAI Python/JS SDK**, **OpenCode**, **Cline**, **Roo Code**, **Continue.dev**, **Aider**, **Hermes Agent**, **Open WebUI**, **LiteLLM**, **LangChain**) at **`http://127.0.0.1:8098/v1`** with any non-empty API key (e.g., `local`, unless `--api-key` is configured). *(Note: uses standard OpenAI Chat Completions `/v1/chat/completions` + `/v1/models`; Anthropic `/v1/messages` and legacy `/v1/completions` are not exposed directly.)*
+
+### Quick Integration Examples
+
+```python
+# Standard OpenAI Python SDK (drop-in)
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8098/v1", api_key="local")
+resp = client.chat.completions.create(
+    model="inkling-2-mini-q4_1-2x1080ti",
+    messages=[{"role": "user", "content": "Write a lock-free SPSC ring buffer in C++17."}],
+    temperature=0.0,
+    extra_body={"reasoning_effort": "medium", "think_temperature": 0.6, "answer_temperature": 0.0},
+)
+print(resp.choices[0].message.content)
+```
 
 ```bash
-# Query the live OpenAI-compatible endpoint on :8098
+# Direct cURL streaming chat completion on :8098
 curl -s http://127.0.0.1:8098/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
@@ -243,6 +276,11 @@ curl -s http://127.0.0.1:8098/v1/chat/completions \
     "stream": true,
     "messages": [{"role": "user", "content": "Write a lock-free SPSC ring buffer in C++17."}]
   }'
+
+# Standard discovery, health & Prometheus hooks
+curl -s http://127.0.0.1:8098/v1/models
+curl -s http://127.0.0.1:8098/health
+curl -s http://127.0.0.1:8098/metrics
 
 # Offline self-tests & static ISA/SASS checks
 make sass-check isa-check

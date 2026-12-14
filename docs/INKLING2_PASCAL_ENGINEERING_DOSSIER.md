@@ -85,7 +85,7 @@ Stage 0 `INK_PHASE_TRACE=1` profiling established that `Inkling-2-Mini`'s `48` v
 | `bin/sfnx-inkling` | `INK_NCARD=2` Server | `sm_61` only, `dp4a=7,284`, `0` spills, `0` banned host ISA | `e80f99bd2f9419f2bb9ef5817dc3b77aa3f5b7971458e3f9a3efbb19b83d8f1f` |
 | `bin/sfnx-inkling-1gpu` | `INK_NCARD=1` Server | `sm_61` only, `0` spills, `0` banned host ISA | `c25cf2bf3f76881967120e732789c61436d3b880650f011f42b9918929b7d441` |
 | `bin/ink_run` | `INK_NCARD=2` CLI | `sm_61` only, `dp4a=7,284`, `0` banned host ISA | `3ff5a6c525afe01092f3e7964339fafff3601bd49703f598bf5562425e6b7de8` |
-| `bin/inkling-studio` | Native Linux GTK3 GUI | `0` Electron/Node, `0` banned host ISA | `9fe6dbf107a30171ef6d22c50c2d19440f78c319882c33ffdc0933f07406d0cc` |
+| `bin/inkling-studio` | Native Linux GTK3 GUI (High-Contrast WCAG AAA) | `0` Electron/Node, `0` banned host ISA | `31b61fe1124131657caf107fcddd18cf09449fac2296a994fde79d6b2185622d` |
 
 ### Published Hugging Face Pascal `sm_61` GGUFs (`Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF`)
 
@@ -107,3 +107,18 @@ Stage 0 `INK_PHASE_TRACE=1` profiling established that `Inkling-2-Mini`'s `48` v
 - [x] `nvidia-smi`, `sensors`, and `EDAC CE = 0` captured before & after every run
 - [x] Warm page cache / `100%` VRAM & `CLOCK` residency states explicitly documented
 - [x] Production `Q4R :8099` (`p6000-vision-gpu`) restored and verified healthy (`HTTP 200`, `131K`, `images: true`)
+
+---
+
+## 7. Standard OpenAI-Compatible API & Monitoring Endpoint Hooks (`:8098`)
+
+`front/server.py` exposes drop-in standard endpoints (with CORS and optional `Authorization: Bearer` auth) compatible with the OpenAI Python/JS SDKs, OpenCode, Cline, Roo Code, Continue.dev, Aider, Open WebUI, LiteLLM, LangChain, and Prometheus:
+
+| Endpoint | Standard Hook / Purpose |
+| :--- | :--- |
+| `POST /v1/chat/completions` | Standard OpenAI Chat Completions (SSE streaming & non-streaming, `tools`/`tool_calls`, `reasoning_content`, `reasoning_effort`, split `think_temperature`/`answer_temperature`, `thinking_budget_tokens`, `usage`, `timings`) |
+| `GET /v1/models` | Standard OpenAI model discovery list (`id`, `max_context`, `effort_levels`) |
+| `GET /health` | Live JSON readiness, P2P transport (`BAR1_P2P`/`HOST_UVA`), Pascal driver audit, per-GPU VRAM/Temp/Watts |
+| `GET /metrics` | Prometheus text exposition (`?format=json` for JSON telemetry) |
+| `GET /api/{driver-check,presets,config}` & `POST /api/mode` | Live Pascal driver audit, preset inspection, and programmatic preset switching/stopping |
+| `GET /` | Built-in Browser Studio UI |
