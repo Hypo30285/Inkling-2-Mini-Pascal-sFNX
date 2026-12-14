@@ -86,7 +86,7 @@ Stage 0 `INK_PHASE_TRACE=1` profiling established that `Inkling-2-Mini`'s `48` v
 | `bin/sfnx-inkling` | `INK_NCARD=2` Server | `sm_61` only, `dp4a=7,284`, `0` spills, `0` banned host ISA | `e80f99bd2f9419f2bb9ef5817dc3b77aa3f5b7971458e3f9a3efbb19b83d8f1f` |
 | `bin/sfnx-inkling-1gpu` | `INK_NCARD=1` Server | `sm_61` only, `0` spills, `0` banned host ISA | `c25cf2bf3f76881967120e732789c61436d3b880650f011f42b9918929b7d441` |
 | `bin/ink_run` | `INK_NCARD=2` CLI | `sm_61` only, `dp4a=7,284`, `0` banned host ISA | `3ff5a6c525afe01092f3e7964339fafff3601bd49703f598bf5562425e6b7de8` |
-| `bin/inkling-studio` | Native Linux GTK3 GUI (High-Contrast WCAG AAA) | `0` Electron/Node, `0` banned host ISA | `6e38608659fb7384f22e0c2a90585ca9de80e104cc29a1034df34a33f805947f` |
+| `bin/inkling-studio` | Native Linux GTK3 GUI (High-Contrast WCAG AAA) | `0` Electron/Node, `0` banned host ISA | `ac853ce675e5a16b0314b3adcbb5b6877ebbd213fe2f8328a67f7b8396abf730` |
 
 ### Published Hugging Face Pascal `sm_61` GGUFs (`Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF`)
 

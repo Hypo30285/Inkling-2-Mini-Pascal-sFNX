@@ -264,6 +264,24 @@ window, box, grid, paned, scrolledwindow, viewport, notebook, notebook > stack {
     background-image: none;
     color: #F8FAFC;
 }
+headerbar, .titlebar, headerbar box, .titlebar box {
+    background-color: #091426;
+    background-image: none;
+    color: #F8FAFC;
+    border-bottom: 1px solid #3B5B8A;
+    box-shadow: none;
+}
+headerbar label, .titlebar label, headerbar .title, .titlebar .title {
+    color: #F8FAFC;
+    background-color: transparent;
+    font-weight: 700;
+}
+headerbar button.titlebutton, .titlebar button.titlebutton {
+    background-color: #1B2B44;
+    background-image: none;
+    color: #F8FAFC;
+    border: 1px solid #4E6B94;
+}
 label {
     color: #F8FAFC;
     background-color: transparent;
@@ -564,6 +582,24 @@ window, box, grid, paned, scrolledwindow, viewport, notebook, notebook > stack {
     background-color: #ECEFF4;
     background-image: none;
     color: #0A0F1A;
+}
+headerbar, .titlebar, headerbar box, .titlebar box {
+    background-color: #D8E2EE;
+    background-image: none;
+    color: #0A0F1A;
+    border-bottom: 1px solid #94A3B8;
+    box-shadow: none;
+}
+headerbar label, .titlebar label, headerbar .title, .titlebar .title {
+    color: #0A0F1A;
+    background-color: transparent;
+    font-weight: 700;
+}
+headerbar button.titlebutton, .titlebar button.titlebutton {
+    background-color: #FFFFFF;
+    background-image: none;
+    color: #0A0F1A;
+    border: 1px solid #64748B;
 }
 label {
     color: #0A0F1A;
@@ -1184,6 +1220,7 @@ struct AppState {
     bool pinned                 = false;
     bool dark_theme             = true;
     int initial_tab             = 0;
+    bool mode_synced            = false;
     bool applying_adv           = false;
     std::atomic<bool> generating{false};
     std::atomic<bool> cancel_gen{false};
@@ -1749,7 +1786,8 @@ static StreamResult post_chat_stream(
     auto t0 = std::chrono::steady_clock::now();
     int sock = connect_host_port(cfg.host, cfg.port, 10000);
     if (sock < 0) {
-        res.error_msg = "[Could not connect to " + cfg.host + ":" + std::to_string(cfg.port) + "]";
+        res.error_msg = "[Could not connect to " + cfg.host + ":" + std::to_string(cfg.port) +
+                        " — select a Mode above and click ⚡ Apply to start the server]";
         return res;
     }
 
@@ -1997,7 +2035,6 @@ static void update_vram_fit_ui(GtkWidget* = nullptr, gpointer = nullptr) {
 }
 
 static void stream_chat_worker(std::string prompt, int effort_idx, bool show_think, AdvancedSettings snap) {
-    append_history_jsonl("user", prompt);
     std::string sys_prompt = load_system_prompt();
     std::string model_name;
     std::string msgs_json = std::string("{\"role\":\"system\",\"content\":\"") +
@@ -2111,6 +2148,13 @@ static void stream_chat_worker(std::string prompt, int effort_idx, bool show_thi
     }
 
     if (!res.http_ok) {
+        {
+            std::lock_guard<std::mutex> lk(g_app.mu);
+            if (!g_app.history.empty() && g_app.history.back().role == "user" &&
+                g_app.history.back().content == prompt) {
+                g_app.history.pop_back();
+            }
+        }
         std::string err = res.error_msg.empty() ? "[Inference request failed]" : res.error_msg;
         run_ui([err]() {
             char* esc = g_markup_escape_text(err.c_str(), -1);
@@ -2123,6 +2167,7 @@ static void stream_chat_worker(std::string prompt, int effort_idx, bool show_thi
         return;
     }
 
+    append_history_jsonl("user", prompt);
     if (!res.content.empty()) {
         append_history_jsonl("assistant", res.content);
         std::lock_guard<std::mutex> lk(g_app.mu);
@@ -2504,17 +2549,45 @@ static void launch_ctl_async(const std::vector<std::string>& args, const std::st
             });
         } else {
             HealthInfo ok_hi;
+            std::string dead_err;
+            std::string pid_file = "/tmp/sfnx-inkling-" + std::to_string(port) + ".pid";
+            std::string log_file = "/tmp/sfnx-inkling-" + std::to_string(port) + ".log";
             for (int i = 0; i < 60; ++i) {
                 std::this_thread::sleep_for(std::chrono::seconds(1));
                 HealthInfo hi = probe_server_health(host, port);
                 if (hi.ready && hi.loaded) { ok_hi = hi; break; }
+                if (i >= 2) {
+                    std::ifstream pf(pid_file);
+                    long srv_pid = 0;
+                    if (pf >> srv_pid && srv_pid > 1 && kill(static_cast<pid_t>(srv_pid), 0) != 0) {
+                        std::ifstream lf(log_file);
+                        std::string ln, last_nonempty, err_ln;
+                        while (std::getline(lf, ln)) {
+                            std::string t = trim_ws(ln);
+                            if (!t.empty()) last_nonempty = t;
+                            if (t.find("RuntimeError:") != std::string::npos ||
+                                t.find("out of memory") != std::string::npos ||
+                                t.find("ERROR") != std::string::npos) {
+                                err_ln = t;
+                            }
+                        }
+                        dead_err = !err_ln.empty() ? err_ln : (!last_nonempty.empty() ? last_nonempty : "Server process exited early");
+                        break;
+                    }
+                }
             }
-            run_ui([ok_hi]() {
+            run_ui([ok_hi, dead_err, log_file]() {
                 if (ok_hi.ready) {
                     append_chat_markup(std::string("<span foreground=\"") + col_ok() + "\"><b>[✅ Server Ready: " + ok_hi.model +
                                        " (" + std::to_string(ok_hi.max_context / 1024) + "K)]</b></span>\n\n");
+                } else if (!dead_err.empty()) {
+                    char* esc = g_markup_escape_text(dead_err.c_str(), -1);
+                    append_chat_markup(std::string("<span foreground=\"") + col_err() + "\"><b>[❌ Server exited: " +
+                                       (esc ? esc : "") + "]</b></span>\n<span foreground=\"" + col_think() +
+                                       "\" size=\"small\">Log: " + log_file + "</span>\n\n");
+                    if (esc) g_free(esc);
                 } else {
-                    append_chat_markup(std::string("<span foreground=\"") + col_warn() + "\"><b>[⚠️ Server started; still loading or check /tmp/sfnx-inkling-*.log]</b></span>\n\n");
+                    append_chat_markup(std::string("<span foreground=\"") + col_warn() + "\"><b>[⚠️ Server started; still loading or check " + log_file + "]</b></span>\n\n");
                 }
             });
         }
@@ -2828,7 +2901,11 @@ static gboolean on_telemetry_tick(gpointer) {
         double d_acc = 0.0, d_tprd = 0.0;
         {
             std::lock_guard<std::mutex> lk(g_app.mu);
-            if (hi.ready && !hi.model.empty()) g_app.detected_model = hi.model;
+            if (hi.ready && !hi.model.empty()) {
+                g_app.detected_model = hi.model;
+            } else if (!hi.ready) {
+                g_app.detected_model.clear();
+            }
             if (hi.ready && hi.max_context > 0) g_app.detected_ctx = hi.max_context;
             if (hi.tg_tps > 0.0) {
                 char sbuf[128];
@@ -2853,7 +2930,19 @@ static gboolean on_telemetry_tick(gpointer) {
         else std::snprintf(ds_buf, sizeof(ds_buf), "DSpark: %s", hi.dspark_enabled ? "Ready" : "Standby");
         std::string ds_str = ds_buf;
 
-        run_ui([gpus, badge, drv_p2p, spd, ds_str]() {
+        std::string ready_model = hi.ready ? hi.model : "";
+        run_ui([gpus, badge, drv_p2p, spd, ds_str, ready_model]() {
+            if (!ready_model.empty() && !g_app.mode_synced && g_app.mode_combo) {
+                g_app.mode_synced = true;
+                std::string low = to_lower_ascii(ready_model);
+                const char* pid_match = nullptr;
+                if (low.find("q4_1") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-q4_1";
+                else if (low.find("q8_0") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-q8_0";
+                else if (low.find("optimum") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-opt";
+                else if (low.find("1xp6000") != std::string::npos) pid_match = "1xp6000-opt";
+                else if (low.find("1080ti") != std::string::npos) pid_match = "2x1080ti-q4_1";
+                if (pid_match) gtk_combo_box_set_active_id(reinterpret_cast<GtkComboBox*>(g_app.mode_combo), pid_match);
+            }
             if (!gpus.empty() && g_app.gpu0_bar && g_app.gpu0_lbl) {
                 const auto& g = gpus[0];
                 double frac = std::min(1.0, static_cast<double>(g.used_mib) / std::max(1, g.total_mib));
