@@ -1,3 +1,14 @@
+<!-- PF_ECOSYSTEM_BAR_START -->
+<p align="center">
+  <a href="https://github.com/Hypo30285/Pascal-Factory"><img src="https://img.shields.io/badge/Pascal_Factory-Flagship_Suite-00E5A0?style=flat-square&logo=github&logoColor=000" alt="Pascal Factory"></a>
+  <a href="https://github.com/Hypo30285"><img src="https://img.shields.io/badge/GitHub-Hypo30285_Hub-181717?style=flat-square&logo=github&logoColor=white" alt="Hypo30285 Hub"></a>
+  <a href="https://huggingface.co/Beer-Gut-Boomer"><img src="https://img.shields.io/badge/Hugging_Face-Beer--Gut--Boomer-FFD21E?style=flat-square&logo=huggingface&logoColor=000" alt="Hugging Face"></a>
+  <a href="https://huggingface.co/spaces/Beer-Gut-Boomer/Pascal-sm61-Architecture-Guide"><img src="https://img.shields.io/badge/HF_Space-sm__61_Guide-C084FC?style=flat-square&logo=huggingface&logoColor=000" alt="HF Space"></a>
+  <a href="https://hypo30285.github.io/pascal-factory-monitor/"><img src="https://img.shields.io/badge/Live_Monitor-Read--Only-38BDF8?style=flat-square&logo=githubpages&logoColor=000" alt="Live Monitor"></a>
+  <a href="https://github.com/Hypo30285/Pascal-Model-Quantization-Guide"><img src="https://img.shields.io/badge/Quant_Guide-sm__61_Linear-F59E0B?style=flat-square" alt="Quant Guide"></a>
+</p>
+<!-- PF_ECOSYSTEM_BAR_END -->
+
 # ⚡ `Inkling-2-Mini-Pascal-sFNX` — Pure-Pascal (`sm_61`) Multi-GPU Engine & Studio
 
 ![Inkling-2-Mini Pascal sFNX + DSpark Multi-GPU Engine](docs/brand/inkling_pascal_banner.png)
