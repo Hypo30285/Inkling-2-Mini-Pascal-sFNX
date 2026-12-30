@@ -310,7 +310,8 @@
           <div class="field-row"><label>DSpark Speculation</label><div class="field-inline"><label><input type="checkbox" id="s-dspark-en" checked> Enable DSpark</label><label><input type="checkbox" id="s-graphs" checked> CUDA Graphs</label><label><input type="checkbox" id="s-dsgraphs" checked> DSpark Graphs</label><label><input type="checkbox" id="s-vhead6p2" checked> 6+2 LM Head</label><label><input type="checkbox" id="s-phase"> INK_PHASE_TRACE</label></div></div>
           <div class="field-row"><label>DSpark .gguf</label><input class="ctrl-input" id="s-dspark" value="models/Inkling-2-Mini/dspark-Inkling-2-Mini-Z420-Q8_0.gguf"></div>
           <div class="field-row"><label>Block / Min Drafts</label><div class="field-inline">block_size <input class="ctrl-input" id="s-dblock" type="number" min="1" max="8" value="8" style="width:65px"> min_drafts <input class="ctrl-input" id="s-mindraft" type="number" min="0" max="7" value="1" style="width:65px"> w1_vram <select class="ctrl-select" id="s-w1vram" style="width:82px"><option value="auto" selected>auto</option><option value="1">vram</option><option value="0">host</option></select></div></div>
-          <div class="field-row"><label>p_min / p_cum_min</label><div class="field-inline">p_min <input class="ctrl-input" id="s-pmin" type="number" step="0.05" min="0" max="1" value="0.0" style="width:72px"> p_cum_min <input class="ctrl-input" id="s-pcum" type="number" step="0.05" min="0" max="1" value="0.45" style="width:72px"></div></div>
+          <div class="field-row"><label>p_min / p_cum_min</label><div class="field-inline">p_min <input class="ctrl-input" id="s-pmin" type="number" step="0.05" min="0" max="1" value="0.0" style="width:72px"> p_cum_min <input class="ctrl-input" id="s-pcum" type="number" step="0.05" min="0" max="1" value="0.45" style="width:72px"> Loop <select class="ctrl-select" id="s-loops" style="width:86px"><option value="0" selected>auto (3×)</option><option value="1">1× (24L)</option><option value="2">2× (36L)</option><option value="3">3× (48L)</option><option value="4">4× (60L)</option><option value="5">5× (72L)</option><option value="6">6× (84L)</option></select></div></div>
+          <div class="field-row"><label>v1.3 Cascade &amp; Cache</label><div class="field-inline"><label><input type="checkbox" id="s-suffix" checked> 4-Gram Suffix</label><label><input type="checkbox" id="s-adaptblk" checked> Adaptive Horizon</label><label><input type="checkbox" id="s-pcache" checked> Prefix Cache</label></div></div>
         </div>
 
         <!-- Section 2: Context & KV -->
@@ -351,6 +352,20 @@
               T <input class="ctrl-input" id="s-temp" type="number" step="0.05" min="0" max="2" value="0.0" style="width:64px">
               Think <input class="ctrl-input" id="s-ttemp" type="number" step="0.05" min="0" max="2" value="0.6" style="width:64px">
               Ans <input class="ctrl-input" id="s-atemp" type="number" step="0.05" min="0" max="2" value="0.0" style="width:64px">
+            </div>
+          </div>
+          <div class="field-row"><label>DynTemp (Entropy)</label>
+            <div class="field-inline">
+              Range <input class="ctrl-input" id="s-dynrange" type="number" step="0.05" min="0" max="1" value="0.0" style="width:64px">
+              Exp <input class="ctrl-input" id="s-dynexp" type="number" step="0.1" min="0.1" max="3" value="1.0" style="width:64px">
+            </div>
+          </div>
+          <div class="field-row"><label>Long-Loop Guard</label>
+            <div class="field-inline">
+              Boost <input class="ctrl-input" id="s-lboost" type="number" step="0.05" min="0" max="0.5" value="0.25" style="width:60px">
+              Win <input class="ctrl-input" id="s-lwin" type="number" step="256" min="0" max="24576" value="8192" style="width:70px">
+              Nov <input class="ctrl-input" id="s-nmin" type="number" step="0.02" min="0" max="0.9" value="0.28" style="width:60px">
+              Grace <input class="ctrl-input" id="s-ngrace" type="number" step="128" min="0" max="8192" value="1024" style="width:68px">
             </div>
           </div>
           <div class="field-row"><label>Top-P / Top-K / Min-P</label>
@@ -579,6 +594,10 @@ function collectSettings() {
     dspark_graphs: $('s-dsgraphs') ? $('s-dsgraphs').checked : true,
     vhead_6p2: $('s-vhead6p2') ? $('s-vhead6p2').checked : true,
     dspark_fasthead: 0,
+    loop_passes: $('s-loops') ? (parseInt($('s-loops').value, 10) || 0) : 0,
+    suffix_spec: $('s-suffix') ? $('s-suffix').checked : true,
+    adaptive_blk: $('s-adaptblk') ? $('s-adaptblk').checked : true,
+    prefix_cache: $('s-pcache') ? $('s-pcache').checked : true,
     cuda_graphs: $('s-graphs').checked,
     phase_trace: $('s-phase').checked,
     max_ctx: parseInt($('s-ctx').value, 10) || 32768,
@@ -600,6 +619,12 @@ function collectSettings() {
       temperature: Number.isFinite(parseFloat($('s-temp').value)) ? parseFloat($('s-temp').value) : 0.0,
       think_temperature: Number.isFinite(parseFloat($('s-ttemp').value)) ? parseFloat($('s-ttemp').value) : 0.6,
       answer_temperature: Number.isFinite(parseFloat($('s-atemp').value)) ? parseFloat($('s-atemp').value) : 0.0,
+      dyntemp_range: $('s-dynrange') && Number.isFinite(parseFloat($('s-dynrange').value)) ? parseFloat($('s-dynrange').value) : 0.0,
+      dyntemp_exp: $('s-dynexp') && Number.isFinite(parseFloat($('s-dynexp').value)) ? parseFloat($('s-dynexp').value) : 1.0,
+      think_loop_boost: $('s-lboost') && Number.isFinite(parseFloat($('s-lboost').value)) ? parseFloat($('s-lboost').value) : 0.25,
+      think_loop_window: $('s-lwin') && Number.isFinite(parseInt($('s-lwin').value, 10)) ? parseInt($('s-lwin').value, 10) : 8192,
+      think_novelty_min: $('s-nmin') && Number.isFinite(parseFloat($('s-nmin').value)) ? parseFloat($('s-nmin').value) : 0.28,
+      think_novelty_grace: $('s-ngrace') && Number.isFinite(parseInt($('s-ngrace').value, 10)) ? parseInt($('s-ngrace').value, 10) : 1024,
       top_p: Number.isFinite(parseFloat($('s-topp').value)) ? parseFloat($('s-topp').value) : 0.95,
       top_k: Number.isFinite(parseInt($('s-topk').value, 10)) ? parseInt($('s-topk').value, 10) : 0,
       min_p: Number.isFinite(parseFloat($('s-minp').value)) ? parseFloat($('s-minp').value) : 0.0,
@@ -634,8 +659,11 @@ function renderChat() {
     const thinkHtml = (showThink && m.thinking)
       ? `<details class="think-box" open><summary>🧠 Thinking Trace</summary><pre class="think-pre">${esc(m.thinking)}</pre></details>`
       : (!showThink && m.thinking ? `<div class="think-box">🧠 Reasoned silently (${m.thinking.length} chars)</div>` : '');
+    const tcHtml = (m.tool_calls && m.tool_calls.length)
+      ? m.tool_calls.map(tc => `<details class="think-box" open><summary>🔧 Tool Call: <code>${esc(tc.name || 'tool')}</code></summary><pre class="think-pre">${esc(tc.arguments || '{}')}</pre></details>`).join('')
+      : '';
     const foot = m.footer ? `<div class="msg-footer">${esc(m.footer)}</div>` : '';
-    return `<div class="msg assistant"><div class="msg-head"><strong>Inkling-2</strong><span>${esc(m.effort||'')}</span></div>${thinkHtml}<div>${renderMd(m.content)}</div>${foot}</div>`;
+    return `<div class="msg assistant"><div class="msg-head"><strong>Inkling-2</strong><span>${esc(m.effort||'')}</span></div>${thinkHtml}${tcHtml}<div>${renderMd(m.content)}</div>${foot}</div>`;
   }).join('');
   box.scrollTop = box.scrollHeight;
 }
@@ -645,7 +673,7 @@ async function sendPrompt() {
   if (!txt || abortCtrl) return;
   $('prompt-in').value = '';
   messages.push({ role: 'user', content: txt });
-  const asst = { role: 'assistant', content: '', thinking: '', effort: $('effort-sel').value, footer: '' };
+  const asst = { role: 'assistant', content: '', thinking: '', tool_calls: [], effort: $('effort-sel').value, footer: '' };
   messages.push(asst);
   renderChat();
 
@@ -665,6 +693,15 @@ async function sendPrompt() {
     temperature: cfg.sampling.temperature,
     think_temperature: cfg.sampling.think_temperature,
     answer_temperature: cfg.sampling.answer_temperature,
+    dyntemp_range: cfg.sampling.dyntemp_range,
+    dyntemp_exp: cfg.sampling.dyntemp_exp,
+    think_loop_boost: cfg.sampling.think_loop_boost,
+    think_loop_window: cfg.sampling.think_loop_window,
+    think_novelty_min: cfg.sampling.think_novelty_min,
+    think_novelty_grace: cfg.sampling.think_novelty_grace,
+    suffix_spec: cfg.suffix_spec,
+    adaptive_blk: cfg.adaptive_blk,
+    prefix_cache: cfg.prefix_cache,
     top_p: cfg.sampling.top_p,
     top_k: cfg.sampling.top_k,
     min_p: cfg.sampling.min_p,
@@ -709,11 +746,20 @@ async function sendPrompt() {
           const d = obj.choices?.[0]?.delta;
           if (d?.reasoning_content) asst.thinking += d.reasoning_content;
           if (d?.content) asst.content += d.content;
+          if (Array.isArray(d?.tool_calls)) {
+            for (const tc of d.tool_calls) {
+              const fn = tc?.function || {};
+              asst.tool_calls.push({ id: tc?.id || '', name: fn.name || 'tool', arguments: fn.arguments || '{}' });
+            }
+          }
           if (obj.timings) {
             const t = obj.timings;
             const rt = obj.usage?.reasoning_tokens || 0;
             const acc = t.dspark_acc ? ` | DSpark: ${(t.dspark_acc*100).toFixed(0)}% (${(t.dspark_tok_per_rd||0).toFixed(1)} t/rd)` : '';
-            asst.footer = `[⚡ Decode: ${(t.predicted_per_second||0).toFixed(1)} tok/s | PP: ${(t.prompt_per_second||0).toFixed(0)} tok/s${acc} | Think: ${rt} tok]`;
+            const pfx = t.prefix_reused ? ` | Prefix: +${t.prefix_reused}` : '';
+            const sfx = t.suffix_accepted ? ` | Suffix: +${t.suffix_accepted}` : '';
+            const brst = t.think_loop_bursts ? ` | LoopBursts: ${t.think_loop_bursts}${t.long_loop_closed ? ' (closed)' : ''}` : '';
+            asst.footer = `[⚡ Decode: ${(t.predicted_per_second||0).toFixed(1)} tok/s | PP: ${(t.prompt_per_second||0).toFixed(0)} tok/s${acc}${pfx}${sfx}${brst} | Think: ${rt} tok]`;
           }
           renderChat();
         } catch (_) {}
@@ -738,7 +784,8 @@ async function refreshHealth() {
     detectedModel = h.model || detectedModel;
     const dot = $('srv-dot');
     dot.className = 'dot ' + (h.ready ? 'online' : (h.loaded ? 'loading' : 'error'));
-    $('srv-sub').textContent = `${h.ready ? 'Ready' : 'Standby'} · ${detectedModel} · ${Math.round((h.max_context||32768)/1024)}K ${h.kv8?'KV8':'FP16'} · :${h.port||8098}`;
+    const lpInfo = h.loop_passes ? ` · ${h.loop_passes}×/${h.n_virt||48}L` : '';
+    $('srv-sub').textContent = `${h.ready ? 'Ready' : 'Standby'} · ${detectedModel} · ${Math.round((h.max_context||32768)/1024)}K ${h.kv8?'KV8':'FP16'}${lpInfo} · :${h.port||8098}`;
 
     const gpus = h.gpus || [];
     if (gpus[0]) {

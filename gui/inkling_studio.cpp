@@ -951,6 +951,10 @@ struct AdvancedSettings {
     bool dspark_graphs = true;
     bool vhead_6p2 = true;
     int dspark_fasthead = 0;
+    int loop_passes = 0;
+    bool suffix_spec = true;
+    bool adaptive_blk = true;
+    bool prefix_cache = true;
     bool cuda_graphs = true;
     bool phase_trace = false;
 
@@ -964,6 +968,12 @@ struct AdvancedSettings {
     double temperature = 0.0;
     double think_temp = 0.6;
     double ans_temp = 0.0;
+    double dyntemp_range = 0.0;
+    double dyntemp_exp = 1.0;
+    double think_loop_boost = 0.25;
+    int think_loop_window = 8192;
+    double think_novelty_min = 0.28;
+    int think_novelty_grace = 1024;
     double top_p = 0.95;
     int top_k = 0;
     double min_p = 0.0;
@@ -1058,6 +1068,8 @@ struct HealthInfo {
     std::string transport;
     std::string driver;
     long long max_context = 0;
+    int loop_passes = 3;
+    int n_virt = 48;
     double tg_tps = 0.0;
     double pp_tps = 0.0;
     double dspark_acc = 0.0;
@@ -1119,6 +1131,10 @@ struct AdvWidgets {
     GtkWidget* w1vram_combo = nullptr;
     GtkWidget* dsgraphs_check = nullptr;
     GtkWidget* vhead6p2_check = nullptr;
+    GtkWidget* loops_spin = nullptr;
+    GtkWidget* suffix_check = nullptr;
+    GtkWidget* adaptblk_check = nullptr;
+    GtkWidget* pcache_check = nullptr;
     GtkWidget* graphs_check = nullptr;
     GtkWidget* phase_check = nullptr;
 
@@ -1132,6 +1148,12 @@ struct AdvWidgets {
     GtkWidget* temp_spin = nullptr;
     GtkWidget* ttemp_spin = nullptr;
     GtkWidget* atemp_spin = nullptr;
+    GtkWidget* dynrange_spin = nullptr;
+    GtkWidget* dynexp_spin = nullptr;
+    GtkWidget* lboost_spin = nullptr;
+    GtkWidget* lwin_spin = nullptr;
+    GtkWidget* nmin_spin = nullptr;
+    GtkWidget* ngrace_spin = nullptr;
     GtkWidget* topp_spin = nullptr;
     GtkWidget* topk_spin = nullptr;
     GtkWidget* minp_spin = nullptr;
@@ -1414,6 +1436,10 @@ static std::string serialize_custom_profile_json(const AdvancedSettings& a) {
        << "  \"dspark_graphs\": " << (a.dspark_graphs ? "true" : "false") << ",\n"
        << "  \"vhead_6p2\": " << (a.vhead_6p2 ? "true" : "false") << ",\n"
        << "  \"dspark_fasthead\": " << a.dspark_fasthead << ",\n"
+       << "  \"loop_passes\": " << a.loop_passes << ",\n"
+       << "  \"suffix_spec\": " << (a.suffix_spec ? "true" : "false") << ",\n"
+       << "  \"adaptive_blk\": " << (a.adaptive_blk ? "true" : "false") << ",\n"
+       << "  \"prefix_cache\": " << (a.prefix_cache ? "true" : "false") << ",\n"
        << "  \"cuda_graphs\": " << (a.cuda_graphs ? "true" : "false") << ",\n"
        << "  \"phase_trace\": " << (a.phase_trace ? "true" : "false") << ",\n"
        << "  \"max_ctx\": " << a.max_ctx << ",\n"
@@ -1440,6 +1466,12 @@ static std::string serialize_custom_profile_json(const AdvancedSettings& a) {
        << "    \"temperature\": " << a.temperature << ",\n"
        << "    \"think_temperature\": " << a.think_temp << ",\n"
        << "    \"answer_temperature\": " << a.ans_temp << ",\n"
+       << "    \"dyntemp_range\": " << a.dyntemp_range << ",\n"
+       << "    \"dyntemp_exp\": " << a.dyntemp_exp << ",\n"
+       << "    \"think_loop_boost\": " << a.think_loop_boost << ",\n"
+       << "    \"think_loop_window\": " << a.think_loop_window << ",\n"
+       << "    \"think_novelty_min\": " << a.think_novelty_min << ",\n"
+       << "    \"think_novelty_grace\": " << a.think_novelty_grace << ",\n"
        << "    \"top_p\": " << a.top_p << ",\n"
        << "    \"top_k\": " << a.top_k << ",\n"
        << "    \"min_p\": " << a.min_p << ",\n"
@@ -1468,6 +1500,10 @@ static bool parse_custom_profile_json(const std::string& json_str, AdvancedSetti
     if (auto* v = root.get("dspark_graphs"); v && v->is_bool()) a.dspark_graphs = v->bool_val;
     if (auto* v = root.get("vhead_6p2"); v && v->is_bool()) a.vhead_6p2 = v->bool_val;
     if (auto* v = root.get("dspark_fasthead"); v && v->is_number()) a.dspark_fasthead = static_cast<int>(v->as_int(0));
+    if (auto* v = root.get("loop_passes"); v && v->is_number()) a.loop_passes = static_cast<int>(v->as_int(0));
+    if (auto* v = root.get("suffix_spec"); v && v->is_bool()) a.suffix_spec = v->bool_val;
+    if (auto* v = root.get("adaptive_blk"); v && v->is_bool()) a.adaptive_blk = v->bool_val;
+    if (auto* v = root.get("prefix_cache"); v && v->is_bool()) a.prefix_cache = v->bool_val;
     if (auto* v = root.get("cuda_graphs"); v && v->is_bool()) a.cuda_graphs = v->bool_val;
     if (auto* v = root.get("phase_trace"); v && v->is_bool()) a.phase_trace = v->bool_val;
     if (auto* v = root.get("max_ctx"); v && v->is_number()) a.max_ctx = static_cast<int>(v->as_int(262144));
@@ -1494,6 +1530,12 @@ static bool parse_custom_profile_json(const std::string& json_str, AdvancedSetti
         if (auto* v = s->get("temperature"); v && v->is_number()) a.temperature = v->as_double(0.0);
         if (auto* v = s->get("think_temperature"); v && v->is_number()) a.think_temp = v->as_double(0.6);
         if (auto* v = s->get("answer_temperature"); v && v->is_number()) a.ans_temp = v->as_double(0.0);
+        if (auto* v = s->get("dyntemp_range"); v && v->is_number()) a.dyntemp_range = v->as_double(0.0);
+        if (auto* v = s->get("dyntemp_exp"); v && v->is_number()) a.dyntemp_exp = v->as_double(1.0);
+        if (auto* v = s->get("think_loop_boost"); v && v->is_number()) a.think_loop_boost = v->as_double(0.25);
+        if (auto* v = s->get("think_loop_window"); v && v->is_number()) a.think_loop_window = static_cast<int>(v->as_int(8192));
+        if (auto* v = s->get("think_novelty_min"); v && v->is_number()) a.think_novelty_min = v->as_double(0.28);
+        if (auto* v = s->get("think_novelty_grace"); v && v->is_number()) a.think_novelty_grace = static_cast<int>(v->as_int(1024));
         if (auto* v = s->get("top_p"); v && v->is_number()) a.top_p = v->as_double(0.95);
         if (auto* v = s->get("top_k"); v && v->is_number()) a.top_k = static_cast<int>(v->as_int(0));
         if (auto* v = s->get("min_p"); v && v->is_number()) a.min_p = v->as_double(0.0);
@@ -1697,6 +1739,8 @@ static bool parse_health_json(const std::string& body, HealthInfo& hi) {
     if (auto* v = root.get("transport"); v && v->is_string()) hi.transport = v->str_val;
     if (auto* v = root.get("driver"); v && v->is_string()) hi.driver = v->str_val;
     if (auto* v = root.get("max_context"); v && v->is_number()) hi.max_context = v->as_int(0);
+    if (auto* v = root.get("loop_passes"); v && v->is_number()) hi.loop_passes = static_cast<int>(v->as_int(3));
+    if (auto* v = root.get("n_virt"); v && v->is_number()) hi.n_virt = static_cast<int>(v->as_int(48));
     if (auto* lt = root.get("last_timings"); lt && lt->is_object()) {
         if (auto* v = lt->get("predicted_per_second"); v) hi.tg_tps = v->as_double(0.0);
         if (auto* v = lt->get("prompt_per_second"); v) hi.pp_tps = v->as_double(0.0);
@@ -1738,12 +1782,17 @@ struct StreamResult {
     std::string error_msg;
     std::string content;
     std::string reasoning;
+    std::vector<std::pair<std::string, std::string>> tool_calls;
     double tg_tps = 0.0;
     double pp_tps = 0.0;
     double dspark_acc = 0.0;
     double dspark_tok_per_rd = 0.0;
     long long completion_tokens = 0;
     long long reasoning_tokens = 0;
+    long long prefix_reused = 0;
+    long long suffix_accepted = 0;
+    long long think_loop_bursts = 0;
+    bool long_loop_closed = false;
 };
 
 static bool parse_sse_line(
@@ -1765,6 +1814,10 @@ static bool parse_sse_line(
         if (const auto* g = t->get("predicted_per_second"); g && g->as_double() > 0.0) res.tg_tps = g->as_double();
         if (const auto* a = t->get("dspark_acc"); a && a->as_double() > 0.0) res.dspark_acc = a->as_double();
         if (const auto* tr = t->get("dspark_tok_per_rd"); tr && tr->as_double() > 0.0) res.dspark_tok_per_rd = tr->as_double();
+        if (const auto* pr = t->get("prefix_reused"); pr && pr->as_int() > 0) res.prefix_reused = pr->as_int();
+        if (const auto* sa = t->get("suffix_accepted"); sa && sa->as_int() > 0) res.suffix_accepted = sa->as_int();
+        if (const auto* lb = t->get("think_loop_bursts"); lb && lb->as_int() > 0) res.think_loop_bursts = lb->as_int();
+        if (const auto* lc = t->get("long_loop_closed"); lc && lc->is_bool()) res.long_loop_closed = lc->bool_val;
     }
     if (const auto* u = root.get("usage")) {
         if (const auto* ct = u->get("completion_tokens"); ct && ct->as_int() > 0) res.completion_tokens = ct->as_int();
@@ -1776,6 +1829,16 @@ static bool parse_sse_line(
     if (!d || !d->is_object()) return true;
     if (const auto* rc = d->get("reasoning_content"); rc && rc->is_string()) r_out = rc->str_val;
     if (const auto* c = d->get("content"); c && c->is_string()) c_out = c->str_val;
+    if (const auto* tcs = d->get("tool_calls"); tcs && tcs->is_array()) {
+        for (const auto& tc : tcs->arr_val) {
+            const auto* fn = tc.get("function");
+            if (fn && fn->is_object()) {
+                std::string name = fn->get("name") ? fn->get("name")->as_string("tool") : "tool";
+                std::string args = fn->get("arguments") ? fn->get("arguments")->as_string("{}") : "{}";
+                res.tool_calls.emplace_back(std::move(name), std::move(args));
+            }
+        }
+    }
     return true;
 }
 
@@ -1976,6 +2039,10 @@ static AdvancedSettings read_adv_from_ui() {
     if (const char* id = gtk_combo_box_get_active_id(reinterpret_cast<GtkComboBox*>(w.w1vram_combo))) a.dspark_w1_vram = id;
     a.dspark_graphs = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(w.dsgraphs_check)) != 0;
     a.vhead_6p2 = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(w.vhead6p2_check)) != 0;
+    a.loop_passes = gtk_spin_button_get_value_as_int(reinterpret_cast<GtkSpinButton*>(w.loops_spin));
+    a.suffix_spec = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(w.suffix_check)) != 0;
+    a.adaptive_blk = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(w.adaptblk_check)) != 0;
+    a.prefix_cache = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(w.pcache_check)) != 0;
     a.cuda_graphs = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(w.graphs_check)) != 0;
     a.phase_trace = gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(w.phase_check)) != 0;
 
@@ -1987,6 +2054,12 @@ static AdvancedSettings read_adv_from_ui() {
     a.temperature = gtk_spin_button_get_value(reinterpret_cast<GtkSpinButton*>(w.temp_spin));
     a.think_temp = gtk_spin_button_get_value(reinterpret_cast<GtkSpinButton*>(w.ttemp_spin));
     a.ans_temp = gtk_spin_button_get_value(reinterpret_cast<GtkSpinButton*>(w.atemp_spin));
+    a.dyntemp_range = gtk_spin_button_get_value(reinterpret_cast<GtkSpinButton*>(w.dynrange_spin));
+    a.dyntemp_exp = gtk_spin_button_get_value(reinterpret_cast<GtkSpinButton*>(w.dynexp_spin));
+    a.think_loop_boost = gtk_spin_button_get_value(reinterpret_cast<GtkSpinButton*>(w.lboost_spin));
+    a.think_loop_window = gtk_spin_button_get_value_as_int(reinterpret_cast<GtkSpinButton*>(w.lwin_spin));
+    a.think_novelty_min = gtk_spin_button_get_value(reinterpret_cast<GtkSpinButton*>(w.nmin_spin));
+    a.think_novelty_grace = gtk_spin_button_get_value_as_int(reinterpret_cast<GtkSpinButton*>(w.ngrace_spin));
     a.top_p = gtk_spin_button_get_value(reinterpret_cast<GtkSpinButton*>(w.topp_spin));
     a.top_k = gtk_spin_button_get_value_as_int(reinterpret_cast<GtkSpinButton*>(w.topk_spin));
     a.min_p = gtk_spin_button_get_value(reinterpret_cast<GtkSpinButton*>(w.minp_spin));
@@ -2067,6 +2140,15 @@ static void stream_chat_worker(std::string prompt, int effort_idx, bool show_thi
          << "\"temperature\":" << snap.temperature << ","
          << "\"think_temperature\":" << snap.think_temp << ","
          << "\"answer_temperature\":" << snap.ans_temp << ","
+         << "\"dyntemp_range\":" << snap.dyntemp_range << ","
+         << "\"dyntemp_exp\":" << snap.dyntemp_exp << ","
+         << "\"think_loop_boost\":" << snap.think_loop_boost << ","
+         << "\"think_loop_window\":" << snap.think_loop_window << ","
+         << "\"think_novelty_min\":" << snap.think_novelty_min << ","
+         << "\"think_novelty_grace\":" << snap.think_novelty_grace << ","
+         << "\"suffix_spec\":" << (snap.suffix_spec ? "true" : "false") << ","
+         << "\"adaptive_blk\":" << (snap.adaptive_blk ? "true" : "false") << ","
+         << "\"prefix_cache\":" << (snap.prefix_cache ? "true" : "false") << ","
          << "\"top_p\":" << snap.top_p << ","
          << "\"top_k\":" << snap.top_k << ","
          << "\"min_p\":" << snap.min_p << ","
@@ -2186,18 +2268,29 @@ static void stream_chat_worker(std::string prompt, int effort_idx, bool show_thi
     }
 
     run_ui([res]() {
+        for (const auto& tc : res.tool_calls) {
+            std::string raw = "[🔧 Tool Call: " + tc.first + "(" + tc.second + ")]";
+            char* esc = g_markup_escape_text(raw.c_str(), -1);
+            append_chat_markup(std::string("\n<span foreground=\"") + col_info() + "\" size=\"small\"><b>" + esc + "</b></span>");
+            g_free(esc);
+        }
         if (res.tg_tps > 0.0) {
-            char tag[320];
+            std::ostringstream f;
+            f << std::fixed;
+            f << "\n<span foreground=\"" << col_ok() << "\" size=\"small\"><b>[⚡ Decode: "
+              << std::setprecision(1) << res.tg_tps << " tok/s | PP: "
+              << std::setprecision(0) << res.pp_tps << " tok/s";
             if (res.dspark_acc > 0.0) {
-                std::snprintf(tag, sizeof(tag),
-                              "\n<span foreground=\"%s\" size=\"small\"><b>[⚡ Decode: %.1f tok/s | PP: %.0f tok/s | DSpark: %.0f%% (%.1f t/rd) | Think: %lld tok]</b></span>\n\n",
-                              col_ok(), res.tg_tps, res.pp_tps, res.dspark_acc * 100.0, res.dspark_tok_per_rd, res.reasoning_tokens);
-            } else {
-                std::snprintf(tag, sizeof(tag),
-                              "\n<span foreground=\"%s\" size=\"small\"><b>[⚡ Decode: %.1f tok/s | PP: %.0f tok/s | Think: %lld tok]</b></span>\n\n",
-                              col_ok(), res.tg_tps, res.pp_tps, res.reasoning_tokens);
+                f << " | DSpark: " << std::setprecision(0) << (res.dspark_acc * 100.0)
+                  << "% (" << std::setprecision(1) << res.dspark_tok_per_rd << " t/rd)";
             }
-            append_chat_markup(tag);
+            if (res.prefix_reused > 0) f << " | Prefix: +" << res.prefix_reused;
+            if (res.suffix_accepted > 0) f << " | Suffix: +" << res.suffix_accepted;
+            if (res.think_loop_bursts > 0) {
+                f << " | LoopBursts: " << res.think_loop_bursts << (res.long_loop_closed ? " (closed)" : "");
+            }
+            f << " | Think: " << res.reasoning_tokens << " tok]</b></span>\n\n";
+            append_chat_markup(f.str());
         } else {
             append_chat_plain("\n\n");
         }
@@ -2661,6 +2754,10 @@ static void apply_adv_to_ui(AdvancedSettings a) {
     gtk_combo_box_set_active_id(reinterpret_cast<GtkComboBox*>(w.w1vram_combo), a.dspark_w1_vram.c_str());
     gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(w.dsgraphs_check), a.dspark_graphs ? 1 : 0);
     gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(w.vhead6p2_check), a.vhead_6p2 ? 1 : 0);
+    gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.loops_spin), a.loop_passes);
+    gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(w.suffix_check), a.suffix_spec ? 1 : 0);
+    gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(w.adaptblk_check), a.adaptive_blk ? 1 : 0);
+    gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(w.pcache_check), a.prefix_cache ? 1 : 0);
     gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(w.graphs_check), a.cuda_graphs ? 1 : 0);
     gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(w.phase_check), a.phase_trace ? 1 : 0);
     gtk_combo_box_set_active_id(reinterpret_cast<GtkComboBox*>(w.ctx_combo), std::to_string(a.max_ctx).c_str());
@@ -2670,6 +2767,12 @@ static void apply_adv_to_ui(AdvancedSettings a) {
     gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.temp_spin), a.temperature);
     gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.ttemp_spin), a.think_temp);
     gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.atemp_spin), a.ans_temp);
+    gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.dynrange_spin), a.dyntemp_range);
+    gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.dynexp_spin), a.dyntemp_exp);
+    gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.lboost_spin), a.think_loop_boost);
+    gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.lwin_spin), a.think_loop_window);
+    gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.nmin_spin), a.think_novelty_min);
+    gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.ngrace_spin), a.think_novelty_grace);
     gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.topp_spin), a.top_p);
     gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.topk_spin), a.top_k);
     gtk_spin_button_set_value(reinterpret_cast<GtkSpinButton*>(w.minp_spin), a.min_p);
@@ -3076,6 +3179,18 @@ static GtkWidget* build_advanced_settings_tab() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_nums), gtk_label_new("w1_vram:"), 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(ds_nums), w.w1vram_combo, 0, 0, 0);
     add_grid_row(g1, 4, "DSpark Tuning:", ds_nums);
+
+    GtkWidget* v13_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    w.loops_spin = gtk_spin_button_new_with_range(0, 6, 1);
+    w.suffix_check = gtk_check_button_new_with_label("4-Gram Suffix");
+    w.adaptblk_check = gtk_check_button_new_with_label("Adaptive Horizon");
+    w.pcache_check = gtk_check_button_new_with_label("Prefix Cache");
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(v13_row), gtk_label_new("Loop Passes (0=auto):"), 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(v13_row), w.loops_spin, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(v13_row), w.suffix_check, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(v13_row), w.adaptblk_check, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(v13_row), w.pcache_check, 0, 0, 0);
+    add_grid_row(g1, 5, "v1.3 Cascade/Loop:", v13_row);
     gtk_container_add(reinterpret_cast<GtkContainer*>(f1), g1);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(outer), f1, 0, 1, 0);
 
@@ -3132,6 +3247,30 @@ static GtkWidget* build_advanced_settings_tab() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_temp), w.atemp_spin, 0, 0, 0);
     add_grid_row(g3, 0, "Temperatures:", r_temp);
 
+    GtkWidget* r_dyn = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    w.dynrange_spin = gtk_spin_button_new_with_range(0.0, 1.0, 0.05); gtk_spin_button_set_digits(reinterpret_cast<GtkSpinButton*>(w.dynrange_spin), 2);
+    w.dynexp_spin   = gtk_spin_button_new_with_range(0.1, 3.0, 0.10); gtk_spin_button_set_digits(reinterpret_cast<GtkSpinButton*>(w.dynexp_spin), 2);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_dyn), gtk_label_new("DynTemp Range:"), 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_dyn), w.dynrange_spin, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_dyn), gtk_label_new("DynTemp Exp:"), 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_dyn), w.dynexp_spin, 0, 0, 0);
+    add_grid_row(g3, 1, "Entropy DynTemp:", r_dyn);
+
+    GtkWidget* r_lg = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    w.lboost_spin = gtk_spin_button_new_with_range(0.0, 0.5, 0.05); gtk_spin_button_set_digits(reinterpret_cast<GtkSpinButton*>(w.lboost_spin), 2);
+    w.lwin_spin   = gtk_spin_button_new_with_range(0, 24576, 256);
+    w.nmin_spin   = gtk_spin_button_new_with_range(0.0, 0.9, 0.02); gtk_spin_button_set_digits(reinterpret_cast<GtkSpinButton*>(w.nmin_spin), 2);
+    w.ngrace_spin = gtk_spin_button_new_with_range(0, 8192, 128);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_lg), gtk_label_new("Boost:"), 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_lg), w.lboost_spin, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_lg), gtk_label_new("Win:"), 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_lg), w.lwin_spin, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_lg), gtk_label_new("NovMin:"), 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_lg), w.nmin_spin, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_lg), gtk_label_new("Grace:"), 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_lg), w.ngrace_spin, 0, 0, 0);
+    add_grid_row(g3, 2, "Long-Loop Guard:", r_lg);
+
     GtkWidget* r_pk = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     w.topp_spin = gtk_spin_button_new_with_range(0.0, 1.0, 0.01); gtk_spin_button_set_digits(reinterpret_cast<GtkSpinButton*>(w.topp_spin), 2);
     w.topk_spin = gtk_spin_button_new_with_range(0, 500, 1);
@@ -3142,7 +3281,7 @@ static GtkWidget* build_advanced_settings_tab() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_pk), w.topk_spin, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_pk), gtk_label_new("Min-P:"), 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_pk), w.minp_spin, 0, 0, 0);
-    add_grid_row(g3, 1, "Top-P / K / Min-P:", r_pk);
+    add_grid_row(g3, 3, "Top-P / K / Min-P:", r_pk);
 
     GtkWidget* r_pen = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     w.rep_spin   = gtk_spin_button_new_with_range(0.5, 2.0, 0.05); gtk_spin_button_set_digits(reinterpret_cast<GtkSpinButton*>(w.rep_spin), 2);
@@ -3157,7 +3296,7 @@ static GtkWidget* build_advanced_settings_tab() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_pen), w.freq_spin, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_pen), gtk_label_new("Last-N:"), 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_pen), w.lastn_spin, 0, 0, 0);
-    add_grid_row(g3, 2, "Penalties:", r_pen);
+    add_grid_row(g3, 4, "Penalties:", r_pen);
 
     GtkWidget* r_tok = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     w.maxtok_spin  = gtk_spin_button_new_with_range(16, 131072, 256);
@@ -3169,18 +3308,18 @@ static GtkWidget* build_advanced_settings_tab() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_tok), w.tbudget_spin, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_tok), gtk_label_new("Seed:"), 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_tok), w.seed_spin, 0, 0, 0);
-    add_grid_row(g3, 3, "Tokens & Seed:", r_tok);
+    add_grid_row(g3, 5, "Tokens & Seed:", r_tok);
 
     w.stop_entry = gtk_entry_new();
     gtk_entry_set_placeholder_text(reinterpret_cast<GtkEntry*>(w.stop_entry), "Optional comma-separated stop sequences");
-    add_grid_row(g3, 4, "Stop Sequences:", w.stop_entry);
+    add_grid_row(g3, 6, "Stop Sequences:", w.stop_entry);
 
     GtkWidget* r_tj = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
     w.tools_check = gtk_check_button_new_with_label("Enable Tool Calling");
     w.json_check  = gtk_check_button_new_with_label("Structured JSON Output");
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_tj), w.tools_check, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(r_tj), w.json_check, 0, 0, 0);
-    add_grid_row(g3, 5, "Tools & Format:", r_tj);
+    add_grid_row(g3, 7, "Tools & Format:", r_tj);
     gtk_container_add(reinterpret_cast<GtkContainer*>(f3), g3);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(outer), f3, 0, 1, 0);
 
@@ -3284,11 +3423,13 @@ static int run_self_test(bool live) {
         bool ok1 = parse_sse_line(R"({"choices":[{"delta":{"reasoning_content":"Think."}}]})", sr, c, r);
         std::string r1 = r;
         bool ok2 = parse_sse_line(
-            R"({"choices":[{"delta":{"content":"42"}}],"usage":{"completion_tokens":18,"reasoning_tokens":7},"timings":{"predicted_per_second":142.5,"prompt_per_second":920.0,"dspark_acc":0.76,"dspark_tok_per_rd":4.3}})",
+            R"({"choices":[{"delta":{"content":"42","tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_gpu_temp","arguments":"{\"gpu\":0}"}}]}}],"usage":{"completion_tokens":18,"reasoning_tokens":7},"timings":{"predicted_per_second":142.5,"prompt_per_second":920.0,"dspark_acc":0.76,"dspark_tok_per_rd":4.3,"prefix_reused":256,"suffix_accepted":12,"think_loop_bursts":1,"long_loop_closed":false}})",
             sr, c, r);
-        check("SSE reasoning + content + DSpark timings parse",
+        check("SSE reasoning + content + tool_calls + v1.3 timings parse",
               ok1 && ok2 && r1 == "Think." && c == "42" && sr.tg_tps > 142.0 &&
-              sr.dspark_acc > 0.75 && sr.dspark_tok_per_rd > 4.2 && sr.reasoning_tokens == 7);
+              sr.dspark_acc > 0.75 && sr.dspark_tok_per_rd > 4.2 && sr.reasoning_tokens == 7 &&
+              sr.prefix_reused == 256 && sr.suffix_accepted == 12 && sr.think_loop_bursts == 1 &&
+              sr.tool_calls.size() == 1 && sr.tool_calls[0].first == "get_gpu_temp");
     }
     {
         check("Inkling-2 7-level effort_map & 12-preset GP104/GP102 table",

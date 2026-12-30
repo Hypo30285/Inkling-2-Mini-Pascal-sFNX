@@ -157,6 +157,10 @@ class AdvancedSettings:
     dspark_graphs: bool = True
     vhead_6p2: bool = True
     dspark_fasthead: int = 0
+    loop_passes: int = 0
+    suffix_spec: bool = True
+    adaptive_blk: bool = True
+    prefix_cache: bool = True
     cuda_graphs: bool = True
     phase_trace: bool = False
 
@@ -170,6 +174,12 @@ class AdvancedSettings:
     temperature: float = 0.0
     think_temperature: float = 0.6
     answer_temperature: float = 0.0
+    dyntemp_range: float = 0.0
+    dyntemp_exp: float = 1.0
+    think_loop_boost: float = 0.25
+    think_loop_window: int = 8192
+    think_novelty_min: float = 0.28
+    think_novelty_grace: int = 1024
     top_p: float = 0.95
     top_k: int = 0
     min_p: float = 0.0
@@ -215,6 +225,10 @@ class AdvancedSettings:
             "dspark_graphs": self.dspark_graphs,
             "vhead_6p2": self.vhead_6p2,
             "dspark_fasthead": self.dspark_fasthead,
+            "loop_passes": self.loop_passes,
+            "suffix_spec": self.suffix_spec,
+            "adaptive_blk": self.adaptive_blk,
+            "prefix_cache": self.prefix_cache,
             "cuda_graphs": self.cuda_graphs,
             "phase_trace": self.phase_trace,
             "max_ctx": self.max_ctx,
@@ -241,6 +255,12 @@ class AdvancedSettings:
                 "temperature": self.temperature,
                 "think_temperature": self.think_temperature,
                 "answer_temperature": self.answer_temperature,
+                "dyntemp_range": self.dyntemp_range,
+                "dyntemp_exp": self.dyntemp_exp,
+                "think_loop_boost": self.think_loop_boost,
+                "think_loop_window": self.think_loop_window,
+                "think_novelty_min": self.think_novelty_min,
+                "think_novelty_grace": self.think_novelty_grace,
                 "top_p": self.top_p,
                 "top_k": self.top_k,
                 "min_p": self.min_p,
@@ -427,7 +447,7 @@ def run_live_driver_audit(gpus: Optional[List[Dict[str, Any]]] = None) -> Dict[s
 
 def parse_sse_event_json(raw_data: str) -> Dict[str, Any]:
     obj = json.loads(raw_data)
-    out: Dict[str, Any] = {"content": "", "reasoning": "", "timings": None, "usage": None, "error": ""}
+    out: Dict[str, Any] = {"content": "", "reasoning": "", "tool_calls": [], "timings": None, "usage": None, "error": ""}
     if "error" in obj:
         err = obj["error"]
         out["error"] = err.get("message", str(err)) if isinstance(err, dict) else str(err)
@@ -441,6 +461,8 @@ def parse_sse_event_json(raw_data: str) -> Dict[str, Any]:
         delta = choices[0].get("delta") or {}
         out["reasoning"] = delta.get("reasoning_content") or ""
         out["content"] = delta.get("content") or ""
+        if isinstance(delta.get("tool_calls"), list):
+            out["tool_calls"] = delta["tool_calls"]
     return out
 
 
@@ -694,6 +716,10 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
             self.v_w1vram = tk.StringVar(value=a.dspark_w1_vram)
             self.v_dsgraphs = tk.BooleanVar(value=a.dspark_graphs)
             self.v_vhead6p2 = tk.BooleanVar(value=a.vhead_6p2)
+            self.v_loops = tk.IntVar(value=a.loop_passes)
+            self.v_suffix = tk.BooleanVar(value=a.suffix_spec)
+            self.v_adaptblk = tk.BooleanVar(value=a.adaptive_blk)
+            self.v_pcache = tk.BooleanVar(value=a.prefix_cache)
             self.v_graphs = tk.BooleanVar(value=a.cuda_graphs)
             self.v_phase = tk.BooleanVar(value=a.phase_trace)
 
@@ -705,6 +731,12 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
             self.v_temp = tk.DoubleVar(value=a.temperature)
             self.v_ttemp = tk.DoubleVar(value=a.think_temperature)
             self.v_atemp = tk.DoubleVar(value=a.answer_temperature)
+            self.v_dynrange = tk.DoubleVar(value=a.dyntemp_range)
+            self.v_dynexp = tk.DoubleVar(value=a.dyntemp_exp)
+            self.v_lboost = tk.DoubleVar(value=a.think_loop_boost)
+            self.v_lwin = tk.IntVar(value=a.think_loop_window)
+            self.v_nmin = tk.DoubleVar(value=a.think_novelty_min)
+            self.v_ngrace = tk.IntVar(value=a.think_novelty_grace)
             self.v_topp = tk.DoubleVar(value=a.top_p)
             self.v_topk = tk.IntVar(value=a.top_k)
             self.v_minp = tk.DoubleVar(value=a.min_p)
@@ -775,6 +807,13 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
                 ttk.Spinbox(r, textvariable=var, from_=lo, to=hi, increment=inc, width=6).pack(side="left")
             ttk.Label(r, text="w1_vram:").pack(side="left", padx=(6, 2))
             ttk.Combobox(r, textvariable=self.v_w1vram, state="readonly", width=6, values=["auto", "1", "0"]).pack(side="left")
+            ttk.Label(r, text="Loops (0=auto):").pack(side="left", padx=(6, 2))
+            ttk.Spinbox(r, textvariable=self.v_loops, from_=0, to=6, increment=1, width=4).pack(side="left")
+
+            r = ttk.Frame(s1); r.pack(fill="x", pady=2)
+            ttk.Checkbutton(r, text="4-Gram Suffix Cascade", variable=self.v_suffix).pack(side="left", padx=4)
+            ttk.Checkbutton(r, text="Adaptive Horizon", variable=self.v_adaptblk).pack(side="left", padx=4)
+            ttk.Checkbutton(r, text="Multi-Turn Prefix Cache", variable=self.v_pcache).pack(side="left", padx=4)
 
             # Section 2: Context & KV
             s2 = ttk.LabelFrame(inner, text=" 2. Context & KV Cache ", padding=6)
@@ -799,6 +838,8 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
             s3.pack(fill="x", pady=4)
             for row_items in (
                 (("Temp:", self.v_temp, 0, 2, 0.05), ("Think Temp:", self.v_ttemp, 0, 2, 0.05), ("Ans Temp:", self.v_atemp, 0, 2, 0.05)),
+                (("DynTemp Range:", self.v_dynrange, 0, 1, 0.05), ("DynTemp Exp:", self.v_dynexp, 0.1, 3, 0.1)),
+                (("Loop Boost:", self.v_lboost, 0, 0.5, 0.05), ("Loop Win:", self.v_lwin, 0, 24576, 256), ("Novelty Min:", self.v_nmin, 0, 0.9, 0.02), ("Grace:", self.v_ngrace, 0, 8192, 128)),
                 (("Top-P:", self.v_topp, 0, 1, 0.01), ("Top-K:", self.v_topk, 0, 500, 1), ("Min-P:", self.v_minp, 0, 1, 0.01)),
                 (("Repeat:", self.v_rep, 0.5, 2, 0.05), ("Presence:", self.v_pres, -2, 2, 0.05), ("Freq:", self.v_freq, -2, 2, 0.05), ("Last-N:", self.v_lastn, 0, 8192, 16)),
                 (("Max Out:", self.v_maxtok, 16, 131072, 256), ("Think Budget:", self.v_tbudget, 0, 131072, 512), ("Seed:", self.v_seed, 0, 2147483647, 1)),
@@ -931,6 +972,10 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
                 dspark_graphs=bool(self.v_dsgraphs.get()),
                 vhead_6p2=bool(self.v_vhead6p2.get()),
                 dspark_fasthead=0,
+                loop_passes=int(self.v_loops.get()),
+                suffix_spec=bool(self.v_suffix.get()),
+                adaptive_blk=bool(self.v_adaptblk.get()),
+                prefix_cache=bool(self.v_pcache.get()),
                 cuda_graphs=bool(self.v_graphs.get()),
                 phase_trace=bool(self.v_phase.get()),
                 max_ctx=int(self.v_ctx.get()),
@@ -940,6 +985,12 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
                 temperature=float(self.v_temp.get()),
                 think_temperature=float(self.v_ttemp.get()),
                 answer_temperature=float(self.v_atemp.get()),
+                dyntemp_range=float(self.v_dynrange.get()),
+                dyntemp_exp=float(self.v_dynexp.get()),
+                think_loop_boost=float(self.v_lboost.get()),
+                think_loop_window=int(self.v_lwin.get()),
+                think_novelty_min=float(self.v_nmin.get()),
+                think_novelty_grace=int(self.v_ngrace.get()),
                 top_p=float(self.v_topp.get()),
                 top_k=int(self.v_topk.get()),
                 min_p=float(self.v_minp.get()),
@@ -1004,6 +1055,16 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
             self.v_temp.set(self.adv.temperature)
             self.v_ttemp.set(self.adv.think_temperature)
             self.v_atemp.set(self.adv.answer_temperature)
+            self.v_dynrange.set(self.adv.dyntemp_range)
+            self.v_dynexp.set(self.adv.dyntemp_exp)
+            self.v_lboost.set(self.adv.think_loop_boost)
+            self.v_lwin.set(self.adv.think_loop_window)
+            self.v_nmin.set(self.adv.think_novelty_min)
+            self.v_ngrace.set(self.adv.think_novelty_grace)
+            self.v_loops.set(self.adv.loop_passes)
+            self.v_suffix.set(self.adv.suffix_spec)
+            self.v_adaptblk.set(self.adv.adaptive_blk)
+            self.v_pcache.set(self.adv.prefix_cache)
             self._refresh_vram_fit()
 
         def _apply_preset(self) -> None:
@@ -1101,6 +1162,15 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
                 "temperature": a.temperature,
                 "think_temperature": a.think_temperature,
                 "answer_temperature": a.answer_temperature,
+                "dyntemp_range": a.dyntemp_range,
+                "dyntemp_exp": a.dyntemp_exp,
+                "think_loop_boost": a.think_loop_boost,
+                "think_loop_window": a.think_loop_window,
+                "think_novelty_min": a.think_novelty_min,
+                "think_novelty_grace": a.think_novelty_grace,
+                "suffix_spec": a.suffix_spec,
+                "adaptive_blk": a.adaptive_blk,
+                "prefix_cache": a.prefix_cache,
                 "top_p": a.top_p,
                 "top_k": a.top_k,
                 "min_p": a.min_p,
@@ -1156,6 +1226,11 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
                                 self.root.after(0, lambda: self._append_chat(" [/Thinking]\n", "think"))
                             acc_content.append(ev["content"])
                             self.root.after(0, lambda t=ev["content"]: self._append_chat(t))
+                        if ev["tool_calls"]:
+                            for tc in ev["tool_calls"]:
+                                fn = (tc or {}).get("function") or {}
+                                tline = f"\n[🔧 Tool Call: {fn.get('name', 'tool')}({fn.get('arguments', '{}')})]\n"
+                                self.root.after(0, lambda t=tline: self._append_chat(t, "foot"))
             except Exception as exc:
                 self.root.after(0, lambda m=str(exc): self._append_chat(f"\n[Connection Error: {m}]\n", "err"))
 
@@ -1168,7 +1243,13 @@ def launch_tkinter_gui(args: argparse.Namespace) -> int:
             if timings:
                 rt = (usage or {}).get("reasoning_tokens", 0)
                 ds = f" | DSpark: {timings.get('dspark_acc',0)*100:.0f}% ({timings.get('dspark_tok_per_rd',0):.1f} t/rd)" if timings.get("dspark_acc") else ""
-                foot = f"\n[⚡ Decode: {timings.get('predicted_per_second',0):.1f} tok/s | PP: {timings.get('prompt_per_second',0):.0f} tok/s{ds} | Think: {rt} tok]\n\n"
+                pfx = f" | Prefix: +{timings['prefix_reused']}" if timings.get("prefix_reused") else ""
+                sfx = f" | Suffix: +{timings['suffix_accepted']}" if timings.get("suffix_accepted") else ""
+                brst = (
+                    f" | LoopBursts: {timings['think_loop_bursts']}"
+                    + (" (closed)" if timings.get("long_loop_closed") else "")
+                ) if timings.get("think_loop_bursts") else ""
+                foot = f"\n[⚡ Decode: {timings.get('predicted_per_second',0):.1f} tok/s | PP: {timings.get('prompt_per_second',0):.0f} tok/s{ds}{pfx}{sfx}{brst} | Think: {rt} tok]\n\n"
 
             def finish() -> None:
                 self._append_chat(foot, "foot")
@@ -1410,18 +1491,28 @@ def run_self_test() -> int:
         d590["status"] == "error" and dgtx["status"] == "warn" and dnvd["status"] == "ok" and dqdr["status"] == "ok",
     )
 
-    src = AdvancedSettings(kv8=True, max_ctx=65536, ncard=4, ring_f32=True, answer_temperature=0.15, port=8098)
+    src = AdvancedSettings(
+        kv8=True, max_ctx=65536, ncard=4, ring_f32=True, answer_temperature=0.15,
+        dyntemp_range=0.30, think_loop_window=4096, think_novelty_min=0.25, loop_passes=4, port=8098
+    )
     dst = AdvancedSettings.from_serve_json(src.to_serve_json())
     check(
-        "AdvancedSettings JSON serialization round-trip",
-        dst.kv8 is True and dst.max_ctx == 65536 and dst.ncard == 4 and dst.ring_f32 is True and abs(dst.answer_temperature - 0.15) < 1e-6,
+        "AdvancedSettings JSON serialization round-trip (incl. v1.3 DynTemp/LoopGuard/varloop)",
+        dst.kv8 is True and dst.max_ctx == 65536 and dst.ncard == 4 and dst.ring_f32 is True
+        and abs(dst.answer_temperature - 0.15) < 1e-6 and abs(dst.dyntemp_range - 0.30) < 1e-6
+        and dst.think_loop_window == 4096 and abs(dst.think_novelty_min - 0.25) < 1e-6 and dst.loop_passes == 4,
     )
 
     ev = parse_sse_event_json(
-        '{"choices":[{"delta":{"reasoning_content":"Step 1","content":"42"}}],'
-        '"timings":{"predicted_per_second":145.0,"dspark_acc":0.79}}'
+        '{"choices":[{"delta":{"reasoning_content":"Step 1","content":"42",'
+        '"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_gpu_temp","arguments":"{\\"gpu\\":0}"}}]}}],'
+        '"timings":{"predicted_per_second":145.0,"dspark_acc":0.79,"prefix_reused":128,"think_loop_bursts":1}}'
     )
-    check("SSE chunk parser (reasoning + content + DSpark)", ev["reasoning"] == "Step 1" and ev["content"] == "42" and ev["timings"]["dspark_acc"] == 0.79)
+    check(
+        "SSE chunk parser (reasoning + content + tool_calls + v1.3 timings)",
+        ev["reasoning"] == "Step 1" and ev["content"] == "42" and len(ev["tool_calls"]) == 1
+        and ev["timings"]["dspark_acc"] == 0.79 and ev["timings"]["prefix_reused"] == 128,
+    )
 
     da = run_live_driver_audit()
     check("Live nvidia-smi & driver audit", bool(da["badge"]), da["badge"])

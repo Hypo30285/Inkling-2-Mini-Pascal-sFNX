@@ -478,6 +478,8 @@ class EngineIPCClient:
             init_cmd["prefill_chunk"] = int(self.config["pf_c"])
         if self.config.get("phase_trace") is not None:
             init_cmd["phase_trace"] = bool(self.config["phase_trace"])
+        if self.config.get("loop_passes") is not None and int(self.config["loop_passes"]) > 0:
+            init_cmd["loop_passes"] = int(self.config["loop_passes"])
 
         self._send_json(init_cmd)
         try:
@@ -619,6 +621,12 @@ class EngineIPCClient:
             cmd["think_novelty_grace"] = int(params["think_novelty_grace"])
         if params.get("think_novelty_blocks") is not None:
             cmd["think_novelty_blocks"] = int(params["think_novelty_blocks"])
+        if params.get("suffix_spec") is not None:
+            cmd["suffix_spec"] = bool(params["suffix_spec"])
+        if params.get("adaptive_blk") is not None:
+            cmd["adaptive_blk"] = bool(params["adaptive_blk"])
+        if params.get("prefix_cache") is not None:
+            cmd["prefix_cache"] = bool(params["prefix_cache"])
 
         try:
             self._send_json(cmd)
@@ -890,6 +898,8 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
                 "architecture": st.tokenizer.architecture if st.tokenizer else "inkling2_loop",
                 "max_context": int(st.config.get("max_ctx", 32768)),
                 "kv8": bool(st.config.get("kv8", False)),
+                "loop_passes": int(ipc.init_info.get("loop_passes") or st.config.get("loop_passes") or 3),
+                "n_virt": int(ipc.init_info.get("n_virt") or (24 + (int(st.config.get("loop_passes") or 3) - 1) * 12)),
                 "dspark_enabled": bool(st.config.get("dspark")) and st.config.get("dspark_enabled", True),
                 "transport": ipc.init_info.get("transport", st.config.get("p2p_mode", "auto")),
                 "driver": ipc.init_info.get("driver") or audit.get("badge", ""),
@@ -966,6 +976,15 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
                 "# HELP inkling_dspark_tokens_per_round Last turn DSpark tokens accepted per round",
                 "# TYPE inkling_dspark_tokens_per_round gauge",
                 f"inkling_dspark_tokens_per_round {lt.get('dspark_tok_per_rd', 0.0)}",
+                "# HELP inkling_prefix_reused_tokens Last turn prefix cache tokens reused",
+                "# TYPE inkling_prefix_reused_tokens gauge",
+                f"inkling_prefix_reused_tokens {lt.get('prefix_reused', 0)}",
+                "# HELP inkling_suffix_accepted_tokens Last turn 4-gram suffix speculative tokens accepted",
+                "# TYPE inkling_suffix_accepted_tokens gauge",
+                f"inkling_suffix_accepted_tokens {lt.get('suffix_accepted', 0)}",
+                "# HELP inkling_think_loop_bursts Last turn ThinkLoopGuard escape bursts",
+                "# TYPE inkling_think_loop_bursts gauge",
+                f"inkling_think_loop_bursts {lt.get('think_loop_bursts', 0)}",
             ]
             for g in gpus:
                 lbl = f'gpu="{g["index"]}",name="{g["name"]}"'
@@ -1148,6 +1167,9 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
         think_novelty_block = body.get("think_novelty_block", samp_cfg.get("think_novelty_block"))
         think_novelty_grace = body.get("think_novelty_grace", samp_cfg.get("think_novelty_grace"))
         think_novelty_blocks = body.get("think_novelty_blocks", samp_cfg.get("think_novelty_blocks"))
+        suffix_spec = body.get("suffix_spec", st.config.get("suffix_spec"))
+        adaptive_blk = body.get("adaptive_blk", st.config.get("adaptive_blk"))
+        prefix_cache = body.get("prefix_cache", st.config.get("prefix_cache"))
 
         think_budget = body.get("reasoning_budget_tokens")
         if think_budget is None:
@@ -1199,6 +1221,9 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
             "think_novelty_block": think_novelty_block,
             "think_novelty_grace": think_novelty_grace,
             "think_novelty_blocks": think_novelty_blocks,
+            "suffix_spec": suffix_spec,
+            "adaptive_blk": adaptive_blk,
+            "prefix_cache": prefix_cache,
             "_initial_parser_mode": initial_parser_mode,
         }
         if "_mock_tokens" in body and st.ipc.mock_mode:
