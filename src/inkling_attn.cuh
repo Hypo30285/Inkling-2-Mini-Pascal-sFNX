@@ -263,7 +263,7 @@ static __global__ void __launch_bounds__(256) k_ink_attn_direct(
     __shared__ float s_wa[NWARPS][HD];
     static_assert((2 * NWARPS + NWARPS * HD) * sizeof(float) <= 49152, "k_ink_attn_direct SMEM <= 48 KB");
 
-#pragma unroll
+#pragma unroll 1
     for (int hh = 0; hh < Q_PER_KV; ++hh) {
         __syncthreads();
         if (lane == 0) {

@@ -3155,11 +3155,183 @@ void test_dma_ram_reserve_guard() {
     report("DMA OS MemAvailable reserve guard", (avail > 0) && small_ok && big_blocked, det);
 }
 
+void test_loop_fp64_cascade() {
+    // 3-pass recurrent cascade (AttnRes -> F32 loop_control -> 4-tap short_conv) vs pure CPU double ref.
+    // Verifies zero fast-math drift and tight FP64 reduction accuracy across all 3 loop passes.
+    ck(cudaSetDevice(0), "loop_fp64 setdev");
+    cudaStream_t st = nullptr;
+    ck(cudaStreamCreate(&st), "loop_fp64 stream");
+    Rng rng(20261230ULL);
+
+    const int T = 4;
+    const int n_blocks = 2;
+    const float eps = 1e-6f;
+    const size_t blk_stride = (size_t) T * N_EMB;
+
+    std::vector<float> h_blocks((size_t) n_blocks * blk_stride);
+    std::vector<float> h_cur(blk_stride);
+    std::vector<float> h_q(N_EMB);
+    std::vector<float> h_w_down((size_t) LOOP_GATE_RANK * (2 * N_EMB));
+    std::vector<float> h_w_gain((size_t) N_EMB * LOOP_GATE_RANK);
+    std::vector<float> h_w_forget((size_t) N_EMB * LOOP_GATE_RANK);
+    std::vector<float> h_conv_w((size_t) N_EMB * 4);
+    for (float& v : h_blocks) v = rng.uniform(-0.8f, 0.8f);
+    for (float& v : h_cur) v = rng.uniform(-0.8f, 0.8f);
+    for (float& v : h_q) v = rng.uniform(-0.5f, 0.5f);
+    for (float& v : h_w_down) v = rng.uniform(-0.08f, 0.08f);
+    for (float& v : h_w_gain) v = rng.uniform(-0.12f, 0.12f);
+    for (float& v : h_w_forget) v = rng.uniform(-0.12f, 0.12f);
+    for (float& v : h_conv_w) v = rng.uniform(-0.25f, 0.25f);
+
+    // Pre-RMSNorm h_blocks in double
+    for (int b = 0; b < n_blocks; ++b) {
+        for (int t = 0; t < T; ++t) {
+            double ss = 0.0;
+            float* bp = h_blocks.data() + (size_t) b * blk_stride + (size_t) t * N_EMB;
+            for (int i = 0; i < N_EMB; ++i) ss += (double) bp[i] * (double) bp[i];
+            const double inv = 1.0 / std::sqrt(ss / (double) N_EMB + (double) eps);
+            for (int i = 0; i < N_EMB; ++i) bp[i] = (float) ((double) bp[i] * inv);
+        }
+    }
+
+    // Pure CPU FP64 3-pass reference
+    std::vector<double> cur_ref(h_cur.begin(), h_cur.end());
+    std::vector<double> conv_st_ref((size_t) N_EMB * 3, 0.0);
+    const double s_static = 1.0 / std::sqrt(5.0);
+    for (int pass = 0; pass < 3; ++pass) {
+        // 1. AttnRes
+        std::vector<double> msg_ref(blk_stride, 0.0);
+        for (int t = 0; t < T; ++t) {
+            double cur_dot = 0.0, cur_ss = 0.0;
+            for (int i = 0; i < N_EMB; ++i) {
+                const double c = cur_ref[(size_t) t * N_EMB + i];
+                cur_dot += c * (double) h_q[i];
+                cur_ss += c * c;
+            }
+            const double cur_inv = 1.0 / std::sqrt(cur_ss / (double) N_EMB + (double) eps);
+            const double inv_sn = 1.0 / std::sqrt((double) N_EMB);
+            double sc[3];
+            for (int b = 0; b < n_blocks; ++b) {
+                double d = 0.0;
+                for (int i = 0; i < N_EMB; ++i)
+                    d += (double) h_blocks[(size_t) b * blk_stride + (size_t) t * N_EMB + i] * (double) h_q[i];
+                sc[b] = d * inv_sn;
+            }
+            sc[n_blocks] = (cur_dot * cur_inv) * inv_sn;
+            double mx = std::max({sc[0], sc[1], sc[2]});
+            double w[3], z = 0.0;
+            for (int m = 0; m < 3; ++m) { w[m] = std::exp(sc[m] - mx); z += w[m]; }
+            for (int m = 0; m < 3; ++m) w[m] /= z;
+            w[n_blocks] *= cur_inv;
+            for (int i = 0; i < N_EMB; ++i) {
+                double acc = w[n_blocks] * cur_ref[(size_t) t * N_EMB + i];
+                for (int b = 0; b < n_blocks; ++b)
+                    acc += w[b] * (double) h_blocks[(size_t) b * blk_stride + (size_t) t * N_EMB + i];
+                msg_ref[(size_t) t * N_EMB + i] = acc;
+            }
+        }
+        // 2. loop_control
+        std::vector<double> next_ref(blk_stride, 0.0);
+        for (int t = 0; t < T; ++t) {
+            std::vector<double> gin(2 * N_EMB);
+            double ssc = 0.0, ssm = 0.0;
+            for (int i = 0; i < N_EMB; ++i) {
+                ssc += cur_ref[(size_t) t * N_EMB + i] * cur_ref[(size_t) t * N_EMB + i];
+                ssm += msg_ref[(size_t) t * N_EMB + i] * msg_ref[(size_t) t * N_EMB + i];
+            }
+            const double ic = 1.0 / std::sqrt(ssc / (double) N_EMB + (double) eps);
+            const double im = 1.0 / std::sqrt(ssm / (double) N_EMB + (double) eps);
+            for (int i = 0; i < N_EMB; ++i) {
+                gin[i] = cur_ref[(size_t) t * N_EMB + i] * ic;
+                gin[N_EMB + i] = msg_ref[(size_t) t * N_EMB + i] * im;
+            }
+            double mid[LOOP_GATE_RANK];
+            for (int r = 0; r < LOOP_GATE_RANK; ++r) {
+                double s = 0.0;
+                for (int c = 0; c < 2 * N_EMB; ++c) s += (double) h_w_down[(size_t) r * (2 * N_EMB) + c] * gin[c];
+                mid[r] = s;
+            }
+            for (int i = 0; i < N_EMB; ++i) {
+                double gv = 0.0, fv = 0.0;
+                for (int r = 0; r < LOOP_GATE_RANK; ++r) {
+                    gv += (double) h_w_gain[(size_t) i * LOOP_GATE_RANK + r] * mid[r];
+                    fv += (double) h_w_forget[(size_t) i * LOOP_GATE_RANK + r] * mid[r];
+                }
+                const double c = cur_ref[(size_t) t * N_EMB + i];
+                const double m = msg_ref[(size_t) t * N_EMB + i];
+                next_ref[(size_t) t * N_EMB + i] = (1.0 - std::tanh(fv)) * c + std::tanh(gv) * m;
+            }
+        }
+        // 3. 4-tap static short_conv with residual
+        for (int c = 0; c < N_EMB; ++c) {
+            double h0 = conv_st_ref[c * 3 + 0], h1 = conv_st_ref[c * 3 + 1], h2 = conv_st_ref[c * 3 + 2];
+            for (int t = 0; t < T; ++t) {
+                const double x3 = next_ref[(size_t) t * N_EMB + c];
+                const double sum = h0 * h_conv_w[c * 4 + 0] + h1 * h_conv_w[c * 4 + 1] +
+                                   h2 * h_conv_w[c * 4 + 2] + x3 * h_conv_w[c * 4 + 3];
+                cur_ref[(size_t) t * N_EMB + c] = s_static * (x3 + sum) + cur_ref[(size_t) t * N_EMB + c];
+                h0 = h1; h1 = h2; h2 = x3;
+            }
+            conv_st_ref[c * 3 + 0] = h0; conv_st_ref[c * 3 + 1] = h1; conv_st_ref[c * 3 + 2] = h2;
+        }
+    }
+
+    // GPU 3-pass cascade
+    float *d_blocks = nullptr, *d_cur = nullptr, *d_msg = nullptr, *d_next = nullptr;
+    float *d_q = nullptr, *d_wd = nullptr, *d_wg = nullptr, *d_wf = nullptr;
+    float *d_tmp = nullptr, *d_mid = nullptr, *d_cw = nullptr, *d_cst = nullptr;
+    ck(cudaMalloc(&d_blocks, h_blocks.size() * sizeof(float)), "l64 blocks");
+    ck(cudaMalloc(&d_cur, blk_stride * sizeof(float)), "l64 cur");
+    ck(cudaMalloc(&d_msg, blk_stride * sizeof(float)), "l64 msg");
+    ck(cudaMalloc(&d_next, blk_stride * sizeof(float)), "l64 next");
+    ck(cudaMalloc(&d_q, h_q.size() * sizeof(float)), "l64 q");
+    ck(cudaMalloc(&d_wd, h_w_down.size() * sizeof(float)), "l64 wd");
+    ck(cudaMalloc(&d_wg, h_w_gain.size() * sizeof(float)), "l64 wg");
+    ck(cudaMalloc(&d_wf, h_w_forget.size() * sizeof(float)), "l64 wf");
+    ck(cudaMalloc(&d_tmp, (size_t) T * (2 * N_EMB) * sizeof(float)), "l64 tmp");
+    ck(cudaMalloc(&d_mid, (size_t) T * LOOP_GATE_RANK * sizeof(float)), "l64 mid");
+    ck(cudaMalloc(&d_cw, h_conv_w.size() * sizeof(float)), "l64 cw");
+    ck(cudaMalloc(&d_cst, (size_t) N_EMB * 3 * sizeof(float)), "l64 cst");
+    ck(cudaMemcpy(d_blocks, h_blocks.data(), h_blocks.size() * sizeof(float), cudaMemcpyHostToDevice), "h2d");
+    ck(cudaMemcpy(d_cur, h_cur.data(), blk_stride * sizeof(float), cudaMemcpyHostToDevice), "h2d");
+    ck(cudaMemcpy(d_q, h_q.data(), h_q.size() * sizeof(float), cudaMemcpyHostToDevice), "h2d");
+    ck(cudaMemcpy(d_wd, h_w_down.data(), h_w_down.size() * sizeof(float), cudaMemcpyHostToDevice), "h2d");
+    ck(cudaMemcpy(d_wg, h_w_gain.data(), h_w_gain.size() * sizeof(float), cudaMemcpyHostToDevice), "h2d");
+    ck(cudaMemcpy(d_wf, h_w_forget.data(), h_w_forget.size() * sizeof(float), cudaMemcpyHostToDevice), "h2d");
+    ck(cudaMemcpy(d_cw, h_conv_w.data(), h_conv_w.size() * sizeof(float), cudaMemcpyHostToDevice), "h2d");
+    ck(cudaMemset(d_cst, 0, (size_t) N_EMB * 3 * sizeof(float)), "clr cst");
+
+    DW w_down{}, w_gain{}, w_forget{};
+    w_down.type = T_F32;   w_down.n_out = LOOP_GATE_RANK; w_down.n_in = 2 * N_EMB;      w_down.p = d_wd;
+    w_gain.type = T_F32;   w_gain.n_out = N_EMB;          w_gain.n_in = LOOP_GATE_RANK; w_gain.p = d_wg;
+    w_forget.type = T_F32; w_forget.n_out = N_EMB;        w_forget.n_in = LOOP_GATE_RANK; w_forget.p = d_wf;
+
+    for (int pass = 0; pass < 3; ++pass) {
+        attn_res_mix(d_blocks, n_blocks, d_cur, d_q, 1, d_msg, T, st, eps, blk_stride, blk_stride);
+        loop_control(d_cur, d_msg, w_down, w_gain, w_forget, d_next, T,
+                     d_tmp, d_mid, nullptr, nullptr, nullptr, nullptr, nullptr, st, eps);
+        short_conv(d_next, d_cw, nullptr, d_cst, nullptr, d_cur, d_cur, T, N_EMB, 1, false, true, st, 0);
+    }
+    ck(cudaStreamSynchronize(st), "l64 sync");
+    std::vector<float> got(blk_stride);
+    ck(cudaMemcpy(got.data(), d_cur, blk_stride * sizeof(float), cudaMemcpyDeviceToHost), "d2h");
+    const ErrStats es = compare_vec(got, cur_ref);
+    char det[128];
+    std::snprintf(det, sizeof det, "max_err=%.3e rmse=%.3e cos=%.8f", es.max_abs, es.rmse, es.cos);
+    report("3-pass FP64 loop cascade vs CPU double ref", es.max_abs < 2e-5 && es.cos > 0.9999999, det);
+
+    cudaFree(d_blocks); cudaFree(d_cur); cudaFree(d_msg); cudaFree(d_next);
+    cudaFree(d_q); cudaFree(d_wd); cudaFree(d_wg); cudaFree(d_wf);
+    cudaFree(d_tmp); cudaFree(d_mid); cudaFree(d_cw); cudaFree(d_cst);
+    ck(cudaStreamDestroy(st), "l64 destroy");
+}
+
 }  // namespace
 
 int main() {
     std::printf("=== sfnx-inkling2-pascal Pure-Pascal sm_61 Unit Test Suite (INK_NCARD=%d) ===\n", NCARD);
     test_dma_ram_reserve_guard();
+    test_loop_fp64_cascade();
     test_ring_allreduce();
     test_core_kernels();
     test_attention();

@@ -24,7 +24,7 @@ $(if $(filter 1 2 4 8,$(INK_NCARD)),,$(error INK_NCARD must be 1, 2, 4, or 8, go
 HOST_ISA ?= -march=ivybridge -mtune=ivybridge -mavx -msse4.2 -mf16c -mno-avx2 -mno-fma
 CUDA_RPATH := -Xlinker -rpath,$(CUDA)/lib -Xlinker -rpath,$(CUDA)/lib64 -Xlinker -rpath,$(CUDA)/targets/x86_64-linux/lib
 
-NVFLAGS := -O3 --use_fast_math -std=c++17 -Isrc \
+NVFLAGS := -O3 -std=c++17 -Isrc \
            -gencode arch=compute_61,code=sm_61 \
            -ccbin $(HOSTCXX) -Wno-deprecated-gpu-targets \
            -DINK_NCARD=$(INK_NCARD) \
@@ -93,14 +93,16 @@ sass-check: bin/ink_run
 	  arches=$$($(CUOBJDUMP) --list-elf bin/ink_run | grep -o 'sm_[0-9]*' | sort -u | tr '\n' ' '); \
 	  echo "Embedded CUDA arches: $$arches"; \
 	  test "$$(echo $$arches | tr -s ' ' | sed 's/^ //;s/ $$//')" = "sm_61"; \
-	  mma=$$($(CUOBJDUMP) --dump-sass bin/ink_run | grep -cE '\b(HMMA|IMMA|BMMA|DMMA|QGMMA)\b' || true); \
-	  f16x2=$$($(CUOBJDUMP) --dump-sass bin/ink_run | grep -cE '\b(HFMA2|HMUL2|HADD2)\b' || true); \
-	  dp4a=$$($(CUOBJDUMP) --dump-sass bin/ink_run | grep -cE '\b(IDP4A|IDP\.4A)\b' || true); \
+	  $(CUOBJDUMP) --dump-sass bin/ink_run > build/ink_run.sass; \
+	  mma=$$(grep -cE '\b(HMMA|IMMA|BMMA|DMMA|QGMMA)\b' build/ink_run.sass || true); \
+	  f16x2=$$(grep -cE '\b(HFMA2|HMUL2|HADD2)\b' build/ink_run.sass || true); \
+	  dp4a=$$(grep -cE '\b(IDP4A|IDP\.4A)\b' build/ink_run.sass || true); \
+	  rm -f build/ink_run.sass; \
 	  echo "SASS: HMMA/IMMA=$$mma HFMA2/HMUL2/HADD2=$$f16x2 IDP4A=$$dp4a"; \
 	  test "$$mma" -eq 0 && test "$$f16x2" -eq 0 && test "$$dp4a" -gt 0; \
 	else \
-	  $(NVCC) -O3 --use_fast_math -std=c++17 -Isrc -arch=sm_61 -ccbin $(HOSTCXX) -Wno-deprecated-gpu-targets -DINK_NCARD=$(INK_NCARD) --expt-relaxed-constexpr -ptx src/engine.cu -o build/engine_audit.ptx; \
-	  $(NVCC) -O3 --use_fast_math -std=c++17 -Isrc -arch=sm_61 -ccbin $(HOSTCXX) -Wno-deprecated-gpu-targets -DINK_NCARD=$(INK_NCARD) --expt-relaxed-constexpr -ptx src/dspark.cu -o build/dspark_audit.ptx; \
+	  $(NVCC) -O3 -std=c++17 -Isrc -arch=sm_61 -ccbin $(HOSTCXX) -Wno-deprecated-gpu-targets -DINK_NCARD=$(INK_NCARD) --expt-relaxed-constexpr -ptx src/engine.cu -o build/engine_audit.ptx; \
+	  $(NVCC) -O3 -std=c++17 -Isrc -arch=sm_61 -ccbin $(HOSTCXX) -Wno-deprecated-gpu-targets -DINK_NCARD=$(INK_NCARD) --expt-relaxed-constexpr -ptx src/dspark.cu -o build/dspark_audit.ptx; \
 	  tgts=$$(grep -h '^\.target ' build/engine_audit.ptx build/dspark_audit.ptx | sort -u | tr '\n' ' '); \
 	  echo "PTX targets: $$tgts"; \
 	  echo "$$tgts" | grep -q '^\.target sm_61 *$$'; \

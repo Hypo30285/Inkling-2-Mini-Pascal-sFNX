@@ -19,6 +19,20 @@ namespace ink {
 
 namespace detail {
 
+// Block-wide FP64 sum reduction for 256 threads (8 warps) using 64 B SMEM.
+__device__ __forceinline__ double block_sum_256_f64(double v, double* s_warp) {
+    v = warp_sum_f64(v);
+    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    if (lane == 0) s_warp[warp] = v;
+    __syncthreads();
+    double sum = 0.0;
+#pragma unroll
+    for (int w = 0; w < 8; ++w) sum += s_warp[w];
+    __syncthreads();
+    return sum;
+}
+
 // Block-wide sum reduction for 256 threads (8 warps) using 32 B SMEM.
 __device__ __forceinline__ float block_sum_256(float v, float* s_warp) {
     v = warp_sum(v);
@@ -56,7 +70,7 @@ __device__ __forceinline__ int quant_i8_elem(float v, float inv_d) {
 // 1. RMSNorm (F32, optional weight) + Fused Quantize (Split-Q8 + BlockQ8_1)
 // -----------------------------------------------------------------------------
 constexpr int RMS_SMEM_MAX_DIM = 4608;
-static_assert(RMS_SMEM_MAX_DIM * sizeof(float) + 32 <= 49152, "RMSNorm SMEM must stay <= 48 KB");
+static_assert(RMS_SMEM_MAX_DIM * sizeof(float) + 64 <= 49152, "RMSNorm SMEM must stay <= 48 KB");
 
 static __global__ void __launch_bounds__(256) k_rms_norm_f32(
     const float* __restrict__ x, const float* __restrict__ w, float* __restrict__ y,
@@ -66,13 +80,13 @@ static __global__ void __launch_bounds__(256) k_rms_norm_f32(
     const float* xt = x + (size_t) t * dim;
     float* yt = y + (size_t) t * dim;
 
-    __shared__ float s_warp[8];
-    float ss = 0.0f;
+    __shared__ double s_warp[8];
+    double ss = 0.0;
     for (int i = tid; i < dim; i += 256) {
-        const float v = xt[i];
-        ss = fmaf(v, v, ss);
+        const double v = (double) xt[i];
+        ss = fma(v, v, ss);
     }
-    const float inv = rsqrtf(block_sum_256(ss, s_warp) / (float) dim + eps);
+    const float inv = (float) rsqrt(block_sum_256_f64(ss, s_warp) / (double) dim + (double) eps);
     if (w) {
         for (int i = tid; i < dim; i += 256) yt[i] = xt[i] * inv * __ldg(w + i);
     } else {
@@ -86,9 +100,9 @@ static __global__ void __launch_bounds__(256) k_rms_norm_quant_smem(
     const float* __restrict__ x, const float* __restrict__ w,
     float* __restrict__ y, int8_t* __restrict__ xq, float* __restrict__ xd,
     BlockQ8_1* __restrict__ xq81, int* __restrict__ xsum, int dim, float eps) {
-    static_assert(RMS_SMEM_MAX_DIM * sizeof(float) + 32 <= 49152, "k_rms_norm_quant_smem SMEM <= 48 KB");
+    static_assert(RMS_SMEM_MAX_DIM * sizeof(float) + 64 <= 49152, "k_rms_norm_quant_smem SMEM <= 48 KB");
     __shared__ float sx[RMS_SMEM_MAX_DIM];
-    __shared__ float s_warp[8];
+    __shared__ double s_warp[8];
 
     const int t = blockIdx.x;
     const int tid = threadIdx.x;
@@ -97,13 +111,14 @@ static __global__ void __launch_bounds__(256) k_rms_norm_quant_smem(
     const int nb = dim >> 5;
 
     const float* xt = x + (size_t) t * dim;
-    float ss = 0.0f;
+    double ss = 0.0;
     for (int i = tid; i < dim; i += 256) {
         const float v = xt[i];
         sx[i] = v;
-        ss = fmaf(v, v, ss);
+        const double vd = (double) v;
+        ss = fma(vd, vd, ss);
     }
-    const float inv = rsqrtf(block_sum_256(ss, s_warp) / (float) dim + eps);
+    const float inv = (float) rsqrt(block_sum_256_f64(ss, s_warp) / (double) dim + (double) eps);
 
     float* yt = WRITE_Y ? (y + (size_t) t * dim) : nullptr;
     int8_t* xqt = xq + (size_t) t * dim;
@@ -146,7 +161,7 @@ static __global__ void __launch_bounds__(256) k_rms_norm_quant_large(
     const float* __restrict__ x, const float* __restrict__ w,
     float* __restrict__ y, int8_t* __restrict__ xq, float* __restrict__ xd,
     BlockQ8_1* __restrict__ xq81, int* __restrict__ xsum, int dim, float eps) {
-    __shared__ float s_warp[8];
+    __shared__ double s_warp[8];
     const int t = blockIdx.x;
     const int tid = threadIdx.x;
     const int warp = tid >> 5;
@@ -154,12 +169,12 @@ static __global__ void __launch_bounds__(256) k_rms_norm_quant_large(
     const int nb = dim >> 5;
 
     const float* xt = x + (size_t) t * dim;
-    float ss = 0.0f;
+    double ss = 0.0;
     for (int i = tid; i < dim; i += 256) {
-        const float v = xt[i];
-        ss = fmaf(v, v, ss);
+        const double v = (double) xt[i];
+        ss = fma(v, v, ss);
     }
-    const float inv = rsqrtf(block_sum_256(ss, s_warp) / (float) dim + eps);
+    const float inv = (float) rsqrt(block_sum_256_f64(ss, s_warp) / (double) dim + (double) eps);
 
     float* yt = WRITE_Y ? (y + (size_t) t * dim) : nullptr;
     int8_t* xqt = xq + (size_t) t * dim;
@@ -235,12 +250,12 @@ static __global__ void __launch_bounds__(128) k_rms_norm_head128(
     const size_t off = ((size_t) t * n_heads + h) * 128 + d;
     const float v = x[off];
 
-    float ss = warp_sum(v * v);
-    __shared__ float s_w[4];
+    double ss = warp_sum_f64((double) v * (double) v);
+    __shared__ double s_w[4];
     if ((d & 31) == 0) s_w[d >> 5] = ss;
     __syncthreads();
-    const float total_ss = s_w[0] + s_w[1] + s_w[2] + s_w[3];
-    const float inv = rsqrtf(total_ss * (1.0f / 128.0f) + eps);
+    const double total_ss = s_w[0] + s_w[1] + s_w[2] + s_w[3];
+    const float inv = (float) rsqrt(total_ss * (1.0 / 128.0) + (double) eps);
     float out = v * inv;
     if constexpr (HAS_W) out *= __ldg(w + d);
     y[off] = out;
@@ -280,7 +295,7 @@ static __global__ void __launch_bounds__(128) k_rms_norm_head_gen(
 // Computes states = [blocks[0..n_blocks-1], rms_norm(cur)], scores = dot(states, query)/sqrt(N_EMB),
 // w = softmax(scores), out[q, t, :] = sum_m w[m] * states[m, t, :].
 constexpr int ATTN_RES_MAX_M = 32;
-static_assert((N_EMB + 2 * ATTN_RES_MAX_M + 8) * sizeof(float) <= 49152, "AttnRes SMEM <= 48 KB");
+static_assert(N_EMB * sizeof(float) + (2 * ATTN_RES_MAX_M + 8) * sizeof(double) <= 49152, "AttnRes SMEM <= 48 KB");
 
 static __global__ void __launch_bounds__(256) k_attn_res_mix(
     const float* __restrict__ blocks, int n_blocks, size_t block_stride,
@@ -291,70 +306,70 @@ static __global__ void __launch_bounds__(256) k_attn_res_mix(
     const int tid = threadIdx.x;
 
     __shared__ float s_q[N_EMB];
-    __shared__ float s_warp[8];
-    __shared__ float s_score[ATTN_RES_MAX_M];
-    __shared__ float s_w[ATTN_RES_MAX_M];
+    __shared__ double s_warp[8];
+    __shared__ double s_score[ATTN_RES_MAX_M];
+    __shared__ double s_w[ATTN_RES_MAX_M];
 
     const float* qv = query + (size_t) q * N_EMB;
     const float* ct = cur + (size_t) t * N_EMB;
 
-    // Pass 0: cache query[q] in SMEM + compute cur dot and sum-of-squares simultaneously
-    float cur_dot = 0.0f;
-    float cur_ss = 0.0f;
+    // Pass 0: cache query[q] in SMEM + compute FP64 cur dot and sum-of-squares simultaneously
+    double cur_dot = 0.0;
+    double cur_ss = 0.0;
     for (int i = tid; i < N_EMB; i += 256) {
         const float qi = __ldg(qv + i);
         const float ci = ct[i];
         s_q[i] = qi;
-        cur_dot = fmaf(ci, qi, cur_dot);
-        cur_ss = fmaf(ci, ci, cur_ss);
+        cur_dot = fma((double) ci, (double) qi, cur_dot);
+        cur_ss  = fma((double) ci, (double) ci, cur_ss);
     }
-    const float total_cur_dot = block_sum_256(cur_dot, s_warp);
-    const float total_cur_ss = block_sum_256(cur_ss, s_warp);
-    const float cur_inv = rsqrtf(total_cur_ss * (1.0f / (float) N_EMB) + eps);
-    const float inv_sqrt_n = rsqrtf((float) N_EMB);
+    const double total_cur_dot = block_sum_256_f64(cur_dot, s_warp);
+    const double total_cur_ss = block_sum_256_f64(cur_ss, s_warp);
+    const double cur_inv = rsqrt(total_cur_ss * (1.0 / (double) N_EMB) + (double) eps);
+    const double inv_sqrt_n = rsqrt((double) N_EMB);
 
     if (tid == 0) {
         s_score[n_blocks] = (total_cur_dot * cur_inv) * inv_sqrt_n;
     }
 
-    // Score each pre-normed block against s_q
+    // Score each pre-normed block against s_q in FP64
     for (int b = 0; b < n_blocks; ++b) {
         const float* bt = blocks + (size_t) b * block_stride + (size_t) t * N_EMB;
-        float dot = 0.0f;
+        double dot = 0.0;
         for (int i = tid; i < N_EMB; i += 256) {
-            dot = fmaf(bt[i], s_q[i], dot);
+            dot = fma((double) bt[i], (double) s_q[i], dot);
         }
-        const float total_dot = block_sum_256(dot, s_warp);
+        const double total_dot = block_sum_256_f64(dot, s_warp);
         if (tid == 0) s_score[b] = total_dot * inv_sqrt_n;
     }
     __syncthreads();
 
-    // Softmax over M = n_blocks + 1 states
+    // FP64 Softmax over M = n_blocks + 1 states (zero pass-over-pass softmax drift across 3 loops)
     if (tid == 0) {
         const int M = n_blocks + 1;
-        float mx = s_score[0];
-        for (int m = 1; m < M; ++m) mx = fmaxf(mx, s_score[m]);
-        float z = 0.0f;
+        double mx = s_score[0];
+        for (int m = 1; m < M; ++m) mx = fmax(mx, s_score[m]);
+        double z = 0.0;
         for (int m = 0; m < M; ++m) {
-            const float e = expf(s_score[m] - mx);
+            const double e = exp(s_score[m] - mx);
             s_w[m] = e;
             z += e;
         }
-        const float inv_z = 1.0f / z;
+        const double inv_z = 1.0 / z;
         for (int m = 0; m < n_blocks; ++m) s_w[m] *= inv_z;
         s_w[n_blocks] = (s_w[n_blocks] * inv_z) * cur_inv;
     }
     __syncthreads();
 
-    // Weighted sum into out[q, t, :]
+    // FP64 weighted sum into out[q, t, :]
     float* ot = out + (size_t) q * out_q_stride + (size_t) t * N_EMB;
-    const float w_cur = s_w[n_blocks];
+    const double w_cur = s_w[n_blocks];
     for (int i = tid; i < N_EMB; i += 256) {
-        float acc = w_cur * ct[i];
+        double acc = w_cur * (double) ct[i];
         for (int b = 0; b < n_blocks; ++b) {
-            acc = fmaf(s_w[b], blocks[(size_t) b * block_stride + (size_t) t * N_EMB + i], acc);
+            acc = fma(s_w[b], (double) blocks[(size_t) b * block_stride + (size_t) t * N_EMB + i], acc);
         }
-        ot[i] = acc;
+        ot[i] = (float) acc;
     }
 }
 
@@ -374,18 +389,19 @@ static __global__ void __launch_bounds__(256) k_loop_ctrl_gate_in(
     const int warp = tid >> 5;
     const int lane = tid & 31;
 
-    static_assert(N_EMB * sizeof(float) + 32 <= 49152, "loop_ctrl_gate_in SMEM <= 48 KB");
+    static_assert(N_EMB * sizeof(float) + 64 <= 49152, "loop_ctrl_gate_in SMEM <= 48 KB");
     __shared__ float sx[N_EMB];
-    __shared__ float s_warp[8];
+    __shared__ double s_warp[8];
 
     const float* src = (half == 0 ? cur : msg) + (size_t) t * N_EMB;
-    float ss = 0.0f;
+    double ss = 0.0;
     for (int i = tid; i < N_EMB; i += 256) {
         const float v = src[i];
         sx[i] = v;
-        ss = fmaf(v, v, ss);
+        const double vd = (double) v;
+        ss = fma(vd, vd, ss);
     }
-    const float inv = rsqrtf(block_sum_256(ss, s_warp) / (float) N_EMB + eps);
+    const float inv = (float) rsqrt(block_sum_256_f64(ss, s_warp) / (double) N_EMB + (double) eps);
 
     constexpr int NB = N_EMB / 32;
     const size_t out_base = (size_t) t * (2 * N_EMB) + (size_t) half * N_EMB;
@@ -415,11 +431,11 @@ static __global__ void __launch_bounds__(256) k_loop_ctrl_combine(
     float* __restrict__ out, int n) {
     const int i = blockIdx.x * 256 + threadIdx.x;
     if (i >= n) return;
-    const float c = cur[i];
-    const float m = msg[i];
-    const float g = tanhf(gain_raw[i]);
-    const float f = tanhf(forget_raw[i]);
-    out[i] = fmaf(g, m, fmaf(-f, c, c));
+    const double c = (double) cur[i];
+    const double m = (double) msg[i];
+    const double g = tanh((double) gain_raw[i]);
+    const double f = tanh((double) forget_raw[i]);
+    out[i] = (float) fma(g, m, (1.0 - f) * c);
 }
 
 // -----------------------------------------------------------------------------
@@ -443,28 +459,30 @@ static __global__ void __launch_bounds__(128) k_short_conv4(
 
     const int head = HAS_DYN ? (c / head_dim) : 0;
     const int n_heads = HAS_DYN ? (C / head_dim) : 1;
-    // 1 / sqrt(5) static, 1 / sqrt(9) = 1/3 dynamic
-    const float scale = HAS_DYN ? (1.0f / 3.0f) : 0.44721359549995793f;
+    // 1 / sqrt(5) static, 1 / sqrt(9) = 1/3 dynamic (exact FP64 recurrent convolution accumulation)
+    const double scale = HAS_DYN ? (1.0 / 3.0) : 0.44721359549995793928;
 
     for (int t = 0; t < T; ++t) {
         const size_t idx = (size_t) t * C + c;
         const float x3 = cur[idx];
-        float sum = fmaf(h0, wv.x, fmaf(h1, wv.y, fmaf(h2, wv.z, x3 * wv.w)));
+        double sum = fma((double) h0, (double) wv.x,
+                     fma((double) h1, (double) wv.y,
+                     fma((double) h2, (double) wv.z, (double) x3 * (double) wv.w)));
 
         if constexpr (HAS_DYN) {
             const float* dp = dyn + ((size_t) t * n_heads + head) * 4;
             // Exact inkling2.cu line 111: lag=0 -> x[3]=cur[t], lag=1 -> x[2]=h2, lag=2 -> x[1]=h1, lag=3 -> x[0]=h0
-            sum = fmaf(x3, dp[0], sum);
-            sum = fmaf(h2, dp[1], sum);
-            sum = fmaf(h1, dp[2], sum);
-            sum = fmaf(h0, dp[3], sum);
+            sum = fma((double) x3, (double) dp[0], sum);
+            sum = fma((double) h2, (double) dp[1], sum);
+            sum = fma((double) h1, (double) dp[2], sum);
+            sum = fma((double) h0, (double) dp[3], sum);
         }
 
-        float y = scale * (x3 + sum);
+        double y = scale * ((double) x3 + sum);
         if constexpr (HAS_RES) {
-            y += res[idx];
+            y += (double) res[idx];
         }
-        out[idx] = y;
+        out[idx] = (float) y;
 
         // Shift recurrent history: [h0, h1, h2] -> [h1, h2, x3]
         h0 = h1;
@@ -503,16 +521,16 @@ static __global__ void __launch_bounds__(256) k_clip_l2_dim16(
     float v = x[off];
     if constexpr (HAS_SCALE) v *= __ldg(scale + h * 16 + lane16);
 
-    float ss = v * v;
-    ss += __shfl_xor_sync(0xffffffffu, ss, 8);
-    ss += __shfl_xor_sync(0xffffffffu, ss, 4);
-    ss += __shfl_xor_sync(0xffffffffu, ss, 2);
-    ss += __shfl_xor_sync(0xffffffffu, ss, 1);
+    double ss = (double) v * (double) v;
+    ss += shfl_xor_f64(ss, 8);
+    ss += shfl_xor_f64(ss, 4);
+    ss += shfl_xor_f64(ss, 2);
+    ss += shfl_xor_f64(ss, 1);
 
-    const float norm = sqrtf(ss);
-    float f = fminf(1.0f, threshold / fmaxf(norm, 1e-12f));
-    if constexpr (HAS_TAU) f *= tau[t];
-    x[off] = v * f;
+    const double norm = sqrt(ss);
+    double f = fmin(1.0, (double) threshold / fmax(norm, 1e-12));
+    if constexpr (HAS_TAU) f *= (double) tau[t];
+    x[off] = (float) ((double) v * f);
 }
 
 // Specialized dim == 128 (Qcur, Kcur: 1 warp per head, 4 elements/lane in registers, zero SMEM).
@@ -540,15 +558,18 @@ static __global__ void __launch_bounds__(256) k_clip_l2_dim128(
         v3 *= __ldg(sp + lane + 96);
     }
 
-    const float ss = warp_sum(fmaf(v0, v0, fmaf(v1, v1, fmaf(v2, v2, v3 * v3))));
-    const float norm = sqrtf(ss);
-    float f = fminf(1.0f, threshold / fmaxf(norm, 1e-12f));
-    if constexpr (HAS_TAU) f *= tau[t];
+    const double ss = warp_sum_f64(fma((double) v0, (double) v0,
+                                   fma((double) v1, (double) v1,
+                                   fma((double) v2, (double) v2, (double) v3 * (double) v3))));
+    const double norm = sqrt(ss);
+    double f = fmin(1.0, (double) threshold / fmax(norm, 1e-12));
+    if constexpr (HAS_TAU) f *= (double) tau[t];
+    const float ff = (float) f;
 
-    xp[lane + 0] = v0 * f;
-    xp[lane + 32] = v1 * f;
-    xp[lane + 64] = v2 * f;
-    xp[lane + 96] = v3 * f;
+    xp[lane + 0] = v0 * ff;
+    xp[lane + 32] = v1 * ff;
+    xp[lane + 64] = v2 * ff;
+    xp[lane + 96] = v3 * ff;
 }
 
 // General dim fallback (1 warp per head).

@@ -44,6 +44,24 @@ __device__ __forceinline__ void sm61_membar_sys() {
     asm volatile("membar.sys;" ::: "memory");
 }
 
+// Full-warp FP64 reduction via pure sm_61 32-bit shuffle pairs (for recurrent loop stability)
+__device__ __forceinline__ double shfl_xor_f64(double v, int lane_mask) {
+    int lo = __double2loint(v);
+    int hi = __double2hiint(v);
+    lo = __shfl_xor_sync(0xffffffffu, lo, lane_mask);
+    hi = __shfl_xor_sync(0xffffffffu, hi, lane_mask);
+    return __hiloint2double(hi, lo);
+}
+
+__device__ __forceinline__ double warp_sum_f64(double v) {
+    v += shfl_xor_f64(v, 16);
+    v += shfl_xor_f64(v, 8);
+    v += shfl_xor_f64(v, 4);
+    v += shfl_xor_f64(v, 2);
+    v += shfl_xor_f64(v, 1);
+    return v;
+}
+
 // Full-warp reductions (FP32, zero FP16x2)
 __device__ __forceinline__ float warp_sum(float v) {
     v += __shfl_xor_sync(0xffffffffu, v, 16);
