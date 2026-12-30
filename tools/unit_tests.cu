@@ -3575,8 +3575,8 @@ void test_q4s_dense_and_moe_gu() {
                     if (is_q4_1) m_b[(size_t) r * nb + b] = m16;
                     const float d = __half2float(dh), m = __half2float(mh);
                     for (int j = 0; j < 16; ++j) {
-                        const int ql = (int) (rng.next() & 15u);
-                        const int qh = (int) (rng.next() & 15u);
+                        const int ql = (int) (rng.next_u32() & 15u);
+                        const int qh = (int) (rng.next_u32() & 15u);
                         qs_b[(size_t) r * row_qbytes + b * 16 + j] = (uint8_t) (ql | (qh << 4));
                         const size_t wi = ((size_t) e * n_out + r) * N_EMB + b * 32;
                         if (is_q4_1) {
