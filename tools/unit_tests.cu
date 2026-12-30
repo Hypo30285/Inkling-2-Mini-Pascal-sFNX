@@ -32,6 +32,7 @@
 #include "../src/peer_ring.cuh"
 #include "../src/sampler.hpp"
 #include "../src/sm61_ops.cuh"
+#include "../src/suffix_ngram.hpp"
 #define INK_DSPARK_KERNELS_IMPL
 #include "../src/dspark.hpp"
 
@@ -3683,6 +3684,54 @@ void test_q4s_dense_and_moe_gu() {
     ck(cudaStreamDestroy(st), "q4s destroy stream");
 }
 
+void test_suffix_ngram_and_adaptive_blk() {
+    std::printf("\n--- [11] Zero-Cost 4-Gram Suffix N-Gram Cascade & EMA Adaptive Horizon ---\n");
+    SuffixNgramIndex idx;
+    // Simulate repeated code snippet in prompt + partial continuation
+    idx.ingest({10, 20, 30, 40, 50, 60, 70, 80, 99, 10, 20, 30, 40, 51, 61, 71, 81, 99, 10, 20, 30, 40});
+    std::vector<int> drafts;
+    const int n1 = idx.lookup(5, drafts, 2, N_VOCAB_UNPAD);
+    // Should prefer the NEWEST matching occurrence -> continuation {51, 61, 71, 81, 99}
+    const bool newest_ok = (n1 == 5 && drafts[0] == 51 && drafts[1] == 61 &&
+                            drafts[2] == 71 && drafts[3] == 81 && drafts[4] == 99);
+
+    // Reject degenerate all-equal 4-gram (A,A,A,A) loop amplification
+    SuffixNgramIndex deg;
+    deg.ingest({7, 7, 7, 7, 8, 9, 10, 7, 7, 7, 7});
+    std::vector<int> deg_d;
+    const int ndeg = deg.lookup(4, deg_d, 2, N_VOCAB_UNPAD);
+
+    // Verify Dirac-delta (empty Q) exact target distribution under Leviathan/Chen rejection sampling
+    Dist p{{100, 200, 300, 400}, {0.45, 0.30, 0.15, 0.10}};
+    Dist empty_q{};
+    uint64_t srng = 0xfeedface12345678ULL;
+    const int N_TRIALS = 200000;
+    int cnt[4] = {0, 0, 0, 0};
+    for (int i = 0; i < N_TRIALS; ++i) {
+        const int dr = (i & 1) ? 100 : 300;  // arbitrary Suffix draft tokens
+        const auto sr = spec_accept_or_resample(p, empty_q, dr, srng);
+        for (int k = 0; k < 4; ++k) if (p.ids[k] == sr.token) ++cnt[k];
+    }
+    double max_prob_err = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        max_prob_err = std::max(max_prob_err, std::abs((double) cnt[k] / N_TRIALS - p.probs[k]));
+    }
+
+    // Verify EMA adaptive horizon shrinks on low acceptance and restores full block=8 on high acceptance
+    AdaptiveDraftHorizon h(true);
+    const int b_init = h.choose_block(8);
+    for (int r = 0; r < 10; ++r) h.observe(7, 0);
+    const int b_low = h.choose_block(8);
+    for (int r = 0; r < 10; ++r) h.observe(7, 7);
+    const int b_high = h.choose_block(8);
+
+    char det[160];
+    std::snprintf(det, sizeof det, "newest=%d deg_blocked=%d dirac_err=%.4f blk=%d->%d->%d",
+                  newest_ok ? 1 : 0, (ndeg == 0) ? 1 : 0, max_prob_err, b_init, b_low, b_high);
+    report("Suffix 4-gram cascade + Dirac lossless verify + EMA horizon",
+           newest_ok && ndeg == 0 && max_prob_err < 0.005 && b_init == 8 && b_low == 5 && b_high == 8, det);
+}
+
 }  // namespace
 
 int main() {
@@ -3691,6 +3740,7 @@ int main() {
     test_loop_fp64_cascade();
     test_coinflip_f64_tiebreaker();
     test_q4s_dense_and_moe_gu();
+    test_suffix_ngram_and_adaptive_blk();
     test_ring_allreduce();
     test_core_kernels();
     test_attention();

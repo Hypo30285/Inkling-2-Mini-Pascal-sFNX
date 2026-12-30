@@ -17,6 +17,7 @@
 #include "dspark.hpp"
 #include "engine.hpp"
 #include "model.hpp"
+#include "suffix_ngram.hpp"
 
 namespace {
 
@@ -266,6 +267,8 @@ int main() {
                 const auto prompt = json_int_array(line, "tokens");
                 const int max_tokens = std::max(1, (int) json_num(line, "max_tokens", 512));
                 const bool use_dspark = json_bool(line, "use_dspark", dspark != nullptr) && (dspark != nullptr);
+                const bool use_suffix = json_bool(line, "suffix_spec", ink::env_flag("INK_SUFFIX_SPEC", true));
+                const bool use_adapt_blk = json_bool(line, "adaptive_blk", ink::env_flag("INK_ADAPTIVE_BLK", true));
                 const int blk = std::max(2, std::min(8, (int) json_num(line, "dspark_block", dspark_block)));
                 auto stops = json_int_array(line, "stop_tokens");
                 if (stops.empty()) stops.push_back(model->hp().eos_token_id);
@@ -352,11 +355,19 @@ int main() {
 
                 int gen_count = 0;
                 long long draft_proposed = 0, draft_accepted = 0, rounds = 0;
+                long long suffix_rounds = 0, suffix_proposed = 0, suffix_accepted = 0;
+                ink::SuffixNgramIndex suffix_idx;
+                if (use_suffix) {
+                    suffix_idx.reserve(prompt.size() + (size_t) std::min(max_tokens, 8192));
+                    suffix_idx.ingest(prompt);
+                }
+                ink::AdaptiveDraftHorizon horizon(use_adapt_blk);
                 const auto t_tg0 = std::chrono::steady_clock::now();
 
                 auto emit_tok = [&](int tok, bool drafted) {
                     ++gen_count;
                     history.push_back(tok);
+                    if (use_suffix) suffix_idx.push(tok);
                     update_phase(tok);
                     const double elapsed = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - t_tg0).count();
@@ -408,11 +419,26 @@ int main() {
                     }
 
                     const auto cur_sp = active_sp(in_think);
-                    if (!use_dspark) {
+                    const int p0 = engine->pos();
+                    const int max_blk = std::min(blk, std::min(8, engine->max_ctx() - p0 - 1));
+
+                    // Cascade Stage 0: zero-cost 4-gram Suffix N-Gram lookup (< 2 us CPU, 100% lossless Dirac Q)
+                    std::vector<int> drafts;
+                    std::vector<ink::Dist> q_dists;
+                    bool used_suffix = false;
+                    if (use_suffix && max_blk >= 2) {
+                        if (suffix_idx.lookup(max_blk - 1, drafts, /*min_draft=*/2, ink::N_VOCAB_UNPAD) > 0) {
+                            used_suffix = true;
+                            q_dists.assign(drafts.size(), ink::Dist{});
+                        }
+                    }
+
+                    if (!used_suffix && (!use_dspark || max_blk < 2)) {
                         const bool skip_h = (cur_sp.temp > 0.0f) || ink::has_penalties(cur_sp);
                         engine->verify({cur_tok}, skip_h);
                         const int nxt = engine->sample_row(0, cur_sp, history, rng);
                         engine->commit(1);
+                        if (use_dspark) engine->dspark_inject(1, p0);
                         if (nxt == ink::TOK_EOS && in_think && !saw_text_channel && !closed_once &&
                             close_retry && gen_count + 32 < max_tokens && engine->pos() + 8 < engine->max_ctx()) {
                             force_close_think(/*cur_tok_committed=*/true);
@@ -422,29 +448,21 @@ int main() {
                         emit_tok(cur_tok, false);
                     } else {
                         ++rounds;
-                        const int p0 = engine->pos();
-                        const int max_blk = std::min(blk, std::min(8, engine->max_ctx() - p0 - 1));
-                        if (max_blk < 2) {
-                            const bool skip_h = (cur_sp.temp > 0.0f) || ink::has_penalties(cur_sp);
-                            engine->verify({cur_tok}, skip_h);
-                            const int nxt = engine->sample_row(0, cur_sp, history, rng);
-                            engine->commit(1);
-                            if (use_dspark) engine->dspark_inject(1, p0);
-                            cur_tok = nxt;
-                            emit_tok(cur_tok, false);
-                            continue;
+                        if (used_suffix) {
+                            ++suffix_rounds;
+                            suffix_proposed += (long long) drafts.size();
+                        } else {
+                            // Cascade Stage 1: DSpark block-diffusion drafter with EMA-adaptive block horizon
+                            const int eff_blk = horizon.choose_block(max_blk);
+                            ink::PenaltyRow draft_pen;
+                            const ink::PenaltyRow* draft_pen_ptr = nullptr;
+                            if (penalize) {
+                                draft_pen = ink::build_penalty_row(history, cur_sp, ink::N_VOCAB_UNPAD);
+                                draft_pen_ptr = &draft_pen;
+                            }
+                            engine->dspark_draft_dist(p0, cur_tok, eff_blk, cur_sp, draft_pen_ptr,
+                                                      drafts, q_dists, &rng);
                         }
-
-                        std::vector<int> drafts;
-                        std::vector<ink::Dist> q_dists;
-                        ink::PenaltyRow draft_pen;
-                        const ink::PenaltyRow* draft_pen_ptr = nullptr;
-                        if (penalize) {
-                            draft_pen = ink::build_penalty_row(history, cur_sp, ink::N_VOCAB_UNPAD);
-                            draft_pen_ptr = &draft_pen;
-                        }
-                        engine->dspark_draft_dist(p0, cur_tok, max_blk, cur_sp, draft_pen_ptr,
-                                                  drafts, q_dists, &rng);
 
                         std::vector<int> win;
                         win.reserve(1 + drafts.size());
@@ -528,6 +546,12 @@ int main() {
                             }
                         }
 
+                        if (used_suffix) {
+                            suffix_accepted += accepted;
+                        } else {
+                            horizon.observe((int) drafts.size(), accepted);
+                        }
+
                         if (!premature_eos && !broke_early_for_close && bonus_tok < 0 &&
                             gen_count < max_tokens && !is_stop(cur_tok)) {
                             if (!need_topk) {
@@ -541,7 +565,7 @@ int main() {
 
                         const int keep = accepted + 1;
                         engine->commit(keep);
-                        engine->dspark_inject(keep, p0);
+                        if (use_dspark) engine->dspark_inject(keep, p0);
 
                         if (premature_eos) {
                             force_close_think(/*cur_tok_committed=*/true);
@@ -567,7 +591,10 @@ int main() {
                 oss << "{\"event\":\"done\",\"req_id\":" << req_id
                     << ",\"pp_tok\":" << prompt.size() << ",\"pp_ms\":" << pp_ms
                     << ",\"tg_tok\":" << gen_count << ",\"tg_ms\":" << tg_ms
-                    << ",\"dspark_acc\":" << acc << ",\"dspark_tok_per_rd\":" << tpr << "}";
+                    << ",\"dspark_acc\":" << acc << ",\"dspark_tok_per_rd\":" << tpr
+                    << ",\"suffix_rounds\":" << suffix_rounds
+                    << ",\"suffix_proposed\":" << suffix_proposed
+                    << ",\"suffix_accepted\":" << suffix_accepted << "}";
                 emit_line(oss.str());
                 continue;
             }

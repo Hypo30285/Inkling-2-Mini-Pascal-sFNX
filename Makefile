@@ -75,7 +75,7 @@ build/prefill.o: src/prefill.cu src/engine.hpp $(CORE_HDRS) $(KERNEL_HDRS) build
 build/engine.o: src/engine.cu src/engine.hpp src/dspark.hpp $(CORE_HDRS) $(KERNEL_HDRS) build/ncard
 	$(NVCC) $(NVFLAGS) -Xptxas="-v" -c $< -o $@
 
-bin/sfnx-inkling: src/main_server.cpp $(ENGINE_OBJS) src/engine.hpp src/dspark.hpp
+bin/sfnx-inkling: src/main_server.cpp $(ENGINE_OBJS) src/engine.hpp src/dspark.hpp src/suffix_ngram.hpp
 	$(NVCC) $(NVFLAGS) $< $(ENGINE_OBJS) -lpthread -o $@
 
 bin/ink_run: tools/ink_run.cpp $(ENGINE_OBJS) src/engine.hpp src/dspark.hpp
@@ -84,7 +84,7 @@ bin/ink_run: tools/ink_run.cpp $(ENGINE_OBJS) src/engine.hpp src/dspark.hpp
 bin/vram_balloon: tools/vram_balloon.cu
 	$(NVCC) -O2 -gencode arch=compute_61,code=sm_61 -ccbin $(HOSTCXX) -Wno-deprecated-gpu-targets $< -o $@
 
-bin/unit_tests: tools/unit_tests.cu $(CORE_OBJS) $(KERNEL_HDRS)
+bin/unit_tests: tools/unit_tests.cu $(CORE_OBJS) $(KERNEL_HDRS) src/suffix_ngram.hpp
 	$(NVCC) $(NVFLAGS) -Xptxas="-v" $< $(CORE_OBJS) -lpthread -o $@
 
 sass-check: bin/ink_run
