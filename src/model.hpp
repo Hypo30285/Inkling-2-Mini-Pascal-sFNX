@@ -84,6 +84,15 @@ inline constexpr bool is_swa_phys(int ip) {
     return (ip % 6) != 5;
 }
 
+// ExpertCache hotness score: looped-core physical layers [6..17] execute loop_passes (3x)
+// per token vs 1x for prelude [0..5] and epilogue [18..23], so weight them by loop_passes.
+inline uint64_t ecache_priority_score(int phys_layer, uint32_t route_cnt, int loop_passes = LOOP_PASSES) {
+    const uint64_t mult = (phys_layer >= LOOP_START && phys_layer < LOOP_END)
+        ? (uint64_t) (loop_passes > 1 ? loop_passes : 1)
+        : 1ull;
+    return route_cnt > 0u ? ((uint64_t) route_cnt * mult) : mult;
+}
+
 // Split Q8_0 layout on GPU: 100% 128-byte coalesced int8 values + fp16 scales
 struct Q8S {
     int8_t* q = nullptr;      // [n_out * n_in]
@@ -151,8 +160,11 @@ struct ExpertCache {
     const char* const* host_dn = nullptr;
     int* slot_of = nullptr;       // [N_PHYS * N_EXP] slot index or -1
     int* owner = nullptr;         // [n_slots] (layer * N_EXP + exp) or -1
-    unsigned char* ref = nullptr; // [n_slots] CLOCK reference bit
+    unsigned char* ref = nullptr; // [n_slots] loop-aware CLOCK ref (3=loop-core 6..17, 1=prelude/epilogue)
     int* hand = nullptr;          // [1] CLOCK hand
+    int* miss_idx = nullptr;      // [N_EXP] 2-stage parallel cold-DMA miss expert indices (optional)
+    int* miss_slot = nullptr;     // [N_EXP] 2-stage parallel cold-DMA destination slots (optional)
+    int* miss_cnt = nullptr;      // [1] number of cold misses planned by k_moe_ecache_plan (optional)
 };
 
 struct PinnedSlab {

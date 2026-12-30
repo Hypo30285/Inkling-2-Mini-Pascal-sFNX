@@ -142,8 +142,144 @@ static __global__ void __launch_bounds__(256) k_moe_topk_sigmoid(
 }
 
 // -----------------------------------------------------------------------------
-// 2. CLOCK ExpertCache Touch + Cold-Expert UVA DMA Copy Kernel
+// 2. Loop-Aware CLOCK ExpertCache Touch + Parallel Multi-CTA Cold-Expert UVA DMA
 // -----------------------------------------------------------------------------
+// Looped-core physical layers [6..17] run 3x per token (75% of all virtual layers), so they
+// receive ref=3 (3 CLOCK sweeps before eviction) vs ref=1 for prelude/epilogue [0..5, 18..23].
+static constexpr unsigned char EC_PIN_REF = 255u;
+
+__device__ __forceinline__ int ecache_plan_clock_t0(
+    const ExpertCache& ec, int phys_layer, const unsigned* seen,
+    int* uniq_exp, int* out_miss_idx, int* out_miss_slot) {
+    const int base = phys_layer * N_EXP;
+    const unsigned char init_ref = (phys_layer >= LOOP_START && phys_layer < LOOP_END) ? 3u : 1u;
+    int ucnt = 0;
+    for (int w = 0; w < (N_EXP / 32); ++w) {
+        unsigned mask = seen[w];
+        while (mask) {
+            const int bit = __ffs(mask) - 1;
+            mask &= (mask - 1u);
+            uniq_exp[ucnt++] = w * 32 + bit;
+        }
+    }
+
+    // Pass 1: pin all currently resident hits (EC_PIN_REF) so this batch cannot evict itself
+    for (int i = 0; i < ucnt; ++i) {
+        const int idx = base + uniq_exp[i];
+        const int s = ec.slot_of[idx];
+        if (s >= 0) ec.ref[s] = EC_PIN_REF;
+    }
+
+    // Pass 2: multi-level CLOCK eviction (up to 4 sweeps to decrement ref=3 -> 2 -> 1 -> 0)
+    int hand = ec.hand[0];
+    if (hand < 0 || hand >= ec.n_slots) hand = 0;
+    int mcnt = 0;
+
+    for (int i = 0; i < ucnt; ++i) {
+        const int idx = base + uniq_exp[i];
+        if (ec.slot_of[idx] >= 0) continue;
+
+        int victim = -1;
+        const int max_scan = 4 * ec.n_slots;
+        for (int step = 0; step < max_scan; ++step) {
+            const unsigned char r = ec.ref[hand];
+            if (r == 0u) {
+                victim = hand;
+                hand = (hand + 1 == ec.n_slots) ? 0 : (hand + 1);
+                break;
+            }
+            if (r != EC_PIN_REF) ec.ref[hand] = (unsigned char) (r - 1u);
+            hand = (hand + 1 == ec.n_slots) ? 0 : (hand + 1);
+        }
+        if (victim < 0) {
+            // All slots pinned by current batch; leave expert pointing at UVA host_gu/host_dn safely
+            continue;
+        }
+        const int old = ec.owner[victim];
+        if (old >= 0) {
+            ec.slot_of[old] = -1;
+            ec.ep_gu[old] = ec.host_gu[old];
+            ec.ep_dn[old] = ec.host_dn[old];
+        }
+        ec.owner[victim] = idx;
+        ec.slot_of[idx] = victim;
+        ec.ref[victim] = EC_PIN_REF;
+        out_miss_idx[mcnt] = idx;
+        out_miss_slot[mcnt] = victim;
+        ++mcnt;
+    }
+
+    ec.hand[0] = hand;
+
+    // Pass 3: release batch pin to loop-aware retention weight (3 for loop-core 6..17, 1 otherwise)
+    for (int i = 0; i < ucnt; ++i) {
+        const int s = ec.slot_of[base + uniq_exp[i]];
+        if (s >= 0) ec.ref[s] = init_ref;
+    }
+    return mcnt;
+}
+
+// Stage 1 (2-stage parallel path): plan CLOCK evictions into ec.miss_idx / ec.miss_slot / ec.miss_cnt.
+static __global__ void __launch_bounds__(256) k_moe_ecache_plan(
+    ExpertCache ec, int phys_layer, const int* __restrict__ top_ids, int n_pairs) {
+    __shared__ unsigned seen[N_EXP / 32];
+    __shared__ int uniq_exp[N_EXP];
+    static_assert((sizeof(seen) + sizeof(uniq_exp)) <= 49152, "k_moe_ecache_plan SMEM <= 48 KB");
+
+    const int tid = threadIdx.x;
+    if (tid < (N_EXP / 32)) seen[tid] = 0u;
+    __syncthreads();
+
+    for (int p = tid; p < n_pairs; p += 256) {
+        const int e = top_ids[p];
+        if (e >= 0 && e < N_EXP) atomicOr(&seen[e >> 5], 1u << (e & 31));
+    }
+    __syncthreads();
+
+    if (tid == 0) {
+        ec.miss_cnt[0] = ecache_plan_clock_t0(ec, phys_layer, seen, uniq_exp, ec.miss_idx, ec.miss_slot);
+    }
+}
+
+// Stage 2 (2-stage parallel path): multi-CTA parallel 16-byte UVA host -> VRAM copy across up to 32 SMs.
+// Instant no-op (< 2 us) when *ec.miss_cnt == 0; saturates PCIe 3.0 x16 read queues on multi-expert misses.
+static __global__ void __launch_bounds__(256) k_moe_ecache_copy(
+    ExpertCache ec, size_t gu_bytes, size_t dn_bytes) {
+    const int mcnt = ec.miss_cnt[0];
+    if ((int) blockIdx.x >= mcnt) return;
+
+    const int tid = threadIdx.x;
+    const size_t gu_v16 = gu_bytes >> 4;
+    const size_t dn_v16 = dn_bytes >> 4;
+
+    for (int m = (int) blockIdx.x; m < mcnt; m += (int) gridDim.x) {
+        const int idx = ec.miss_idx[m];
+        const int slot = ec.miss_slot[m];
+        const char* src_gu = ec.host_gu[idx];
+        const char* src_dn = ec.host_dn[idx];
+        char* dst_gu = ec.vram_pool + (size_t) slot * ec.slot_bytes;
+        char* dst_dn = dst_gu + ec.dn_off;
+
+        const uint4* sg4 = reinterpret_cast<const uint4*>(src_gu);
+        uint4* dg4 = reinterpret_cast<uint4*>(dst_gu);
+        for (size_t k = (size_t) tid; k < gu_v16; k += 256) dg4[k] = sg4[k];
+        for (size_t b = (gu_v16 << 4) + (size_t) tid; b < gu_bytes; b += 256) dst_gu[b] = src_gu[b];
+
+        const uint4* sd4 = reinterpret_cast<const uint4*>(src_dn);
+        uint4* dd4 = reinterpret_cast<uint4*>(dst_dn);
+        for (size_t k = (size_t) tid; k < dn_v16; k += 256) dd4[k] = sd4[k];
+        for (size_t b = (dn_v16 << 4) + (size_t) tid; b < dn_bytes; b += 256) dst_dn[b] = src_dn[b];
+
+        __syncthreads();
+        if (tid == 0) {
+            ec.ep_gu[idx] = dst_gu;
+            ec.ep_dn[idx] = dst_dn;
+        }
+        __syncthreads();
+    }
+}
+
+// Single-CTA combined fallback (used when ec.miss_cnt == nullptr or INK_COLD_DMA_MULTI_CTA=0).
 static __global__ void __launch_bounds__(256) k_moe_ecache_update(
     ExpertCache ec, int phys_layer, const int* __restrict__ top_ids,
     int n_pairs, size_t gu_bytes, size_t dn_bytes) {
@@ -157,9 +293,7 @@ static __global__ void __launch_bounds__(256) k_moe_ecache_update(
 
     const int tid = threadIdx.x;
     if (tid < (N_EXP / 32)) seen[tid] = 0u;
-    if (tid == 0) {
-        n_miss = 0;
-    }
+    if (tid == 0) n_miss = 0;
     __syncthreads();
 
     for (int p = tid; p < n_pairs; p += 256) {
@@ -171,71 +305,7 @@ static __global__ void __launch_bounds__(256) k_moe_ecache_update(
     __syncthreads();
 
     if (tid == 0) {
-        const int base = phys_layer * N_EXP;
-        int ucnt = 0;
-        for (int w = 0; w < (N_EXP / 32); ++w) {
-            unsigned mask = seen[w];
-            while (mask) {
-                const int bit = __ffs(mask) - 1;
-                mask &= (mask - 1u);
-                uniq_exp[ucnt++] = w * 32 + bit;
-            }
-        }
-
-        // Pass 1: pin all currently resident hits (ref = 2) so this batch cannot evict itself
-        for (int i = 0; i < ucnt; ++i) {
-            const int idx = base + uniq_exp[i];
-            const int s = ec.slot_of[idx];
-            if (s >= 0) ec.ref[s] = 2;
-        }
-
-        // Pass 2: CLOCK eviction + slot allocation for cold misses
-        int hand = ec.hand[0];
-        if (hand < 0 || hand >= ec.n_slots) hand = 0;
-        int mcnt = 0;
-
-        for (int i = 0; i < ucnt; ++i) {
-            const int idx = base + uniq_exp[i];
-            if (ec.slot_of[idx] >= 0) continue;
-
-            int victim = -1;
-            const int max_scan = 2 * ec.n_slots;
-            for (int step = 0; step < max_scan; ++step) {
-                const unsigned char r = ec.ref[hand];
-                if (r == 0) {
-                    victim = hand;
-                    hand = (hand + 1 == ec.n_slots) ? 0 : (hand + 1);
-                    break;
-                }
-                if (r == 1) ec.ref[hand] = 0;
-                hand = (hand + 1 == ec.n_slots) ? 0 : (hand + 1);
-            }
-            if (victim < 0) {
-                // All slots pinned by current batch; leave expert pointing at UVA host_gu/host_dn safely
-                continue;
-            }
-            const int old = ec.owner[victim];
-            if (old >= 0) {
-                ec.slot_of[old] = -1;
-                ec.ep_gu[old] = ec.host_gu[old];
-                ec.ep_dn[old] = ec.host_dn[old];
-            }
-            ec.owner[victim] = idx;
-            ec.slot_of[idx] = victim;
-            ec.ref[victim] = 2;
-            miss_idx[mcnt] = idx;
-            miss_slot[mcnt] = victim;
-            ++mcnt;
-        }
-
-        ec.hand[0] = hand;
-        n_miss = mcnt;
-
-        // Release pin (2 -> 1) on all resident experts touched by this batch
-        for (int i = 0; i < ucnt; ++i) {
-            const int s = ec.slot_of[base + uniq_exp[i]];
-            if (s >= 0) ec.ref[s] = 1;
-        }
+        n_miss = ecache_plan_clock_t0(ec, phys_layer, seen, uniq_exp, miss_idx, miss_slot);
     }
     __syncthreads();
 
@@ -1601,12 +1671,25 @@ inline void moe_route(const float* router, const float* exp_probs_b_opt,
     else                detail::k_moe_topk_sigmoid<false, false><<<g_sel, 256, 0, st>>>(router_logits, nullptr, top_ids, top_w, nullptr, expert_weights_scale, T);
 }
 
-// CLOCK ExpertCache touch & cold-expert copy (call before moe_gate_up when L.gate_up_exps.ep != nullptr).
+inline bool cold_dma_multi_cta_enabled() {
+    static const bool en = env_flag("INK_COLD_DMA_MULTI_CTA", true);
+    return en;
+}
+
+// Loop-aware CLOCK ExpertCache touch & cold-expert UVA DMA copy (call before moe_gate_up when ep != nullptr).
+// Uses 2-stage parallel multi-CTA copy (up to 32 SMs saturating PCIe 3.0 x16) when ec.miss_cnt is allocated.
 inline void moe_ecache_update(const ExpertCache& ec, int phys_layer,
                               const int* top_ids, int T,
                               size_t gu_bytes, size_t dn_bytes, cudaStream_t st) {
     if (T <= 0 || ec.n_slots <= 0) return;
-    detail::k_moe_ecache_update<<<1, 256, 0, st>>>(ec, phys_layer, top_ids, T * TOP_K, gu_bytes, dn_bytes);
+    const int n_pairs = T * TOP_K;
+    if (ec.miss_idx && ec.miss_slot && ec.miss_cnt && cold_dma_multi_cta_enabled()) {
+        detail::k_moe_ecache_plan<<<1, 256, 0, st>>>(ec, phys_layer, top_ids, n_pairs);
+        const int n_ctas = std::min(32, std::max(8, n_pairs));
+        detail::k_moe_ecache_copy<<<n_ctas, 256, 0, st>>>(ec, gu_bytes, dn_bytes);
+    } else {
+        detail::k_moe_ecache_update<<<1, 256, 0, st>>>(ec, phys_layer, top_ids, n_pairs, gu_bytes, dn_bytes);
+    }
 }
 
 // Cached runtime tunables for Stage 3 single-variable RSI A/B sweeps

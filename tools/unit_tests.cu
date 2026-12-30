@@ -3817,6 +3817,122 @@ void test_prefix_cache_invariants() {
     report("Prefix cache SWA wrap guard + ShortConv bit-exact restore", all_ok, det);
 }
 
+void test_loop_core_ecache_priority_and_parallel_dma() {
+    std::printf("\n--- [13] Loop-Core (6..17) 3x ExpertCache CLOCK Priority & Multi-CTA Cold DMA ---\n");
+    // 13a. Static priority score: looped core [6..17] gets 3x weight over prelude/epilogue
+    const bool prio_ok = (ecache_priority_score(6, 0) == 3 && ecache_priority_score(0, 0) == 1 &&
+                          ecache_priority_score(17, 10) == 30 && ecache_priority_score(20, 10) == 10);
+
+    // 13b. Runtime multi-level CLOCK eviction + 2-stage parallel multi-CTA UVA copy
+    ck(cudaSetDevice(0), "ec3 setdev");
+    cudaStream_t st = nullptr;
+    ck(cudaStreamCreate(&st), "ec3 stream");
+
+    const size_t total_exps = N_PHYS * N_EXP;
+    const int n_slots = 8;
+    const size_t gu_bytes = 512;
+    const size_t dn_bytes = 256;
+    const size_t slot_bytes = 1024;
+    const size_t dn_off = 512;
+
+    // Pinned host backing for 16 test experts across layers 0 (prelude), 6 (loop-core), 20 (epilogue)
+    uint8_t* h_slab = nullptr;
+    ck(cudaHostAlloc(&h_slab, 16 * slot_bytes, cudaHostAllocMapped | cudaHostAllocPortable), "ec3 host alloc");
+    for (int i = 0; i < 16; ++i) {
+        std::memset(h_slab + i * slot_bytes, (uint8_t) (0x20 + i), gu_bytes);
+        std::memset(h_slab + i * slot_bytes + dn_off, (uint8_t) (0xA0 + i), dn_bytes);
+    }
+
+    std::vector<const char*> h_gu(total_exps, reinterpret_cast<const char*>(h_slab));
+    std::vector<const char*> h_dn(total_exps, reinterpret_cast<const char*>(h_slab + dn_off));
+    for (int e = 0; e < 4; ++e) {
+        h_gu[0 * N_EXP + e]  = reinterpret_cast<const char*>(h_slab + (0 + e) * slot_bytes);
+        h_dn[0 * N_EXP + e]  = reinterpret_cast<const char*>(h_slab + (0 + e) * slot_bytes + dn_off);
+        h_gu[6 * N_EXP + e]  = reinterpret_cast<const char*>(h_slab + (4 + e) * slot_bytes);
+        h_dn[6 * N_EXP + e]  = reinterpret_cast<const char*>(h_slab + (4 + e) * slot_bytes + dn_off);
+        h_gu[20 * N_EXP + e] = reinterpret_cast<const char*>(h_slab + (8 + e) * slot_bytes);
+        h_dn[20 * N_EXP + e] = reinterpret_cast<const char*>(h_slab + (8 + e) * slot_bytes + dn_off);
+    }
+
+    ExpertCache ec{};
+    ec.n_slots = n_slots;
+    ec.slot_bytes = slot_bytes;
+    ec.dn_off = dn_off;
+    ck(cudaMalloc(&ec.vram_pool, (size_t) n_slots * slot_bytes), "ec3 pool");
+    ck(cudaMalloc(&ec.ep_gu, total_exps * sizeof(char*)), "ec3 ep_gu");
+    ck(cudaMalloc(&ec.ep_dn, total_exps * sizeof(char*)), "ec3 ep_dn");
+    ck(cudaMalloc(const_cast<const char***>(&ec.host_gu), total_exps * sizeof(char*)), "ec3 hgu");
+    ck(cudaMalloc(const_cast<const char***>(&ec.host_dn), total_exps * sizeof(char*)), "ec3 hdn");
+    ck(cudaMalloc(&ec.slot_of, total_exps * sizeof(int)), "ec3 slot_of");
+    ck(cudaMalloc(&ec.owner, (size_t) n_slots * sizeof(int)), "ec3 owner");
+    ck(cudaMalloc(&ec.ref, (size_t) n_slots), "ec3 ref");
+    ck(cudaMalloc(&ec.hand, sizeof(int)), "ec3 hand");
+    ck(cudaMalloc(&ec.miss_idx, (size_t) N_EXP * sizeof(int)), "ec3 midx");
+    ck(cudaMalloc(&ec.miss_slot, (size_t) N_EXP * sizeof(int)), "ec3 mslot");
+    ck(cudaMalloc(&ec.miss_cnt, sizeof(int)), "ec3 mcnt");
+
+    std::vector<int> init_slot_of(total_exps, -1), init_owner(n_slots, -1);
+    std::vector<unsigned char> init_ref(n_slots, 0);
+    ck(cudaMemcpy(ec.ep_gu, h_gu.data(), total_exps * sizeof(char*), cudaMemcpyHostToDevice), "ec3 c ep_gu");
+    ck(cudaMemcpy(ec.ep_dn, h_dn.data(), total_exps * sizeof(char*), cudaMemcpyHostToDevice), "ec3 c ep_dn");
+    ck(cudaMemcpy(const_cast<const char**>(ec.host_gu), h_gu.data(), total_exps * sizeof(char*), cudaMemcpyHostToDevice), "ec3 c hgu");
+    ck(cudaMemcpy(const_cast<const char**>(ec.host_dn), h_dn.data(), total_exps * sizeof(char*), cudaMemcpyHostToDevice), "ec3 c hdn");
+    ck(cudaMemcpy(ec.slot_of, init_slot_of.data(), total_exps * sizeof(int), cudaMemcpyHostToDevice), "ec3 c slot_of");
+    ck(cudaMemcpy(ec.owner, init_owner.data(), (size_t) n_slots * sizeof(int), cudaMemcpyHostToDevice), "ec3 c owner");
+    ck(cudaMemcpy(ec.ref, init_ref.data(), (size_t) n_slots, cudaMemcpyHostToDevice), "ec3 c ref");
+    ck(cudaMemset(ec.hand, 0, sizeof(int)), "ec3 z hand");
+    ck(cudaMemset(ec.miss_cnt, 0, sizeof(int)), "ec3 z mcnt");
+
+    int* d_ids = nullptr;
+    ck(cudaMalloc(&d_ids, TOP_K * sizeof(int)), "ec3 ids");
+    // Step 1: Touch 4 looped-core experts (layer 6, ids 0..3 -> ref=3)
+    const int ids4[TOP_K] = {0, 1, 2, 3, 0, 1, 2, 3};
+    ck(cudaMemcpyAsync(d_ids, ids4, sizeof(ids4), cudaMemcpyHostToDevice, st), "ec3 c ids");
+    moe_ecache_update(ec, 6, d_ids, 1, gu_bytes, dn_bytes, st);
+    // Step 2: Touch 4 prelude experts (layer 0, ids 0..3 -> ref=1, fills all 8 slots)
+    moe_ecache_update(ec, 0, d_ids, 1, gu_bytes, dn_bytes, st);
+    // Step 3: Touch 4 epilogue experts (layer 20, ids 0..3 -> must evict all 4 layer-0 slots, keeping 4/4 layer-6!)
+    moe_ecache_update(ec, 20, d_ids, 1, gu_bytes, dn_bytes, st);
+
+    std::vector<int> got_slot_of(total_exps);
+    std::vector<uint8_t> got_pool((size_t) n_slots * slot_bytes);
+    ck(cudaMemcpyAsync(got_slot_of.data(), ec.slot_of, total_exps * sizeof(int), cudaMemcpyDeviceToHost, st), "ec3 d2h s");
+    ck(cudaMemcpyAsync(got_pool.data(), ec.vram_pool, got_pool.size(), cudaMemcpyDeviceToHost, st), "ec3 d2h p");
+    ck(cudaStreamSynchronize(st), "ec3 sync");
+
+    int core_kept = 0, pre_evicted = 0, epi_loaded = 0, byte_errs = 0;
+    for (int e = 0; e < 4; ++e) {
+        const int sc = got_slot_of[6 * N_EXP + e];
+        if (sc >= 0) {
+            ++core_kept;
+            if (got_pool[(size_t) sc * slot_bytes] != (uint8_t) (0x20 + 4 + e)) ++byte_errs;
+            if (got_pool[(size_t) sc * slot_bytes + dn_off] != (uint8_t) (0xA0 + 4 + e)) ++byte_errs;
+        }
+        if (got_slot_of[0 * N_EXP + e] < 0) ++pre_evicted;
+        const int se = got_slot_of[20 * N_EXP + e];
+        if (se >= 0) {
+            ++epi_loaded;
+            for (size_t b = 0; b < gu_bytes; ++b)
+                if (got_pool[(size_t) se * slot_bytes + b] != (uint8_t) (0x20 + 8 + e)) ++byte_errs;
+            for (size_t b = 0; b < dn_bytes; ++b)
+                if (got_pool[(size_t) se * slot_bytes + dn_off + b] != (uint8_t) (0xA0 + 8 + e)) ++byte_errs;
+        }
+    }
+
+    cudaFree(d_ids); cudaFree(ec.vram_pool); cudaFree(ec.ep_gu); cudaFree(ec.ep_dn);
+    cudaFree(const_cast<const char**>(ec.host_gu)); cudaFree(const_cast<const char**>(ec.host_dn));
+    cudaFree(ec.slot_of); cudaFree(ec.owner); cudaFree(ec.ref); cudaFree(ec.hand);
+    cudaFree(ec.miss_idx); cudaFree(ec.miss_slot); cudaFree(ec.miss_cnt);
+    cudaFreeHost(h_slab);
+    ck(cudaStreamDestroy(st), "ec3 destroy");
+
+    char det[160];
+    std::snprintf(det, sizeof det, "prio=%d core_kept=%d/4 pre_evict=%d/4 epi_dma=%d/4 byte_errs=%d",
+                  prio_ok ? 1 : 0, core_kept, pre_evicted, epi_loaded, byte_errs);
+    report("Loop-core 3x CLOCK retention + multi-CTA parallel cold DMA",
+           prio_ok && core_kept == 4 && pre_evicted == 4 && epi_loaded == 4 && byte_errs == 0, det);
+}
+
 }  // namespace
 
 int main() {
@@ -3827,6 +3943,7 @@ int main() {
     test_q4s_dense_and_moe_gu();
     test_suffix_ngram_and_adaptive_blk();
     test_prefix_cache_invariants();
+    test_loop_core_ecache_priority_and_parallel_dma();
     test_ring_allreduce();
     test_core_kernels();
     test_attention();

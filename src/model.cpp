@@ -1592,11 +1592,14 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                      (double) ((size_t) ecache_slots * max_slot_bytes) / (1024.0 * 1024.0 * 1024.0));
     }
 
-    // Build global hotness order for ExpertCache pre-fill
+    // Build global hotness order for ExpertCache pre-fill:
+    // weight looped-core layers [6..17] by 3x (executed 3x per token = 75% of virtual depth).
     std::vector<int> exp_order(N_PHYS * N_EXP);
     std::iota(exp_order.begin(), exp_order.end(), 0);
     std::stable_sort(exp_order.begin(), exp_order.end(), [&](int a, int b) {
-        return route_prio[a] > route_prio[b];
+        const uint64_t sa = ecache_priority_score(a / N_EXP, route_prio[a]);
+        const uint64_t sb = ecache_priority_score(b / N_EXP, route_prio[b]);
+        return sa > sb;
     });
 
     // Load MoE weights per card in parallel
@@ -1846,6 +1849,8 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                                 ep_dn_h[idx] = sv + dn_off_aligned;
                                 slot_of_h[idx] = slot_i;
                                 owner_h[slot_i] = idx;
+                                const int ip_i = idx / N_EXP;
+                                ref_h[slot_i] = (ip_i >= LOOP_START && ip_i < LOOP_END) ? 3u : 1u;
                             }
                             s += run_len;
                         }
@@ -1870,8 +1875,11 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                     ec.host_dn = reinterpret_cast<const char* const*>(dev_alloc(cm, total_exps * sizeof(char*)));
                     ec.slot_of = reinterpret_cast<int*>(dev_alloc(cm, total_exps * sizeof(int)));
                     ec.owner   = reinterpret_cast<int*>(dev_alloc(cm, (size_t) ecache_slots * sizeof(int)));
-                    ec.ref     = reinterpret_cast<unsigned char*>(dev_alloc(cm, (size_t) ecache_slots));
-                    ec.hand    = reinterpret_cast<int*>(dev_alloc(cm, sizeof(int)));
+                    ec.ref       = reinterpret_cast<unsigned char*>(dev_alloc(cm, (size_t) ecache_slots));
+                    ec.hand      = reinterpret_cast<int*>(dev_alloc(cm, sizeof(int)));
+                    ec.miss_idx  = reinterpret_cast<int*>(dev_alloc(cm, (size_t) N_EXP * sizeof(int)));
+                    ec.miss_slot = reinterpret_cast<int*>(dev_alloc(cm, (size_t) N_EXP * sizeof(int)));
+                    ec.miss_cnt  = reinterpret_cast<int*>(dev_alloc(cm, sizeof(int)));
 
                     ck(cudaMemcpy(ec.ep_gu, ep_gu_h.data(), total_exps * sizeof(char*), cudaMemcpyHostToDevice), "ec ep_gu");
                     ck(cudaMemcpy(ec.ep_dn, ep_dn_h.data(), total_exps * sizeof(char*), cudaMemcpyHostToDevice), "ec ep_dn");
@@ -1881,6 +1889,7 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                     ck(cudaMemcpy(ec.owner, owner_h.data(), (size_t) ecache_slots * sizeof(int), cudaMemcpyHostToDevice), "ec owner");
                     ck(cudaMemcpy(ec.ref, ref_h.data(), (size_t) ecache_slots, cudaMemcpyHostToDevice), "ec ref");
                     ck(cudaMemset(ec.hand, 0, sizeof(int)), "ec hand");
+                    ck(cudaMemset(ec.miss_cnt, 0, sizeof(int)), "ec miss_cnt");
 
                     for (int ip = 0; ip < N_PHYS; ++ip) {
                         auto& L = cm.layers[ip];
