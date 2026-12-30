@@ -1013,7 +1013,7 @@ InklingModel::~InklingModel() {
                 if (cudaHostUnregister(s.base) != cudaSuccess) (void) cudaGetLastError();
                 s.registered = false;
             }
-            std::free(s.base);
+            aligned_free_4k(s.base);
             s.base = nullptr;
             s.bytes = 0;
         }
@@ -1415,10 +1415,12 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                     uint8_t* h_stage_dn = nullptr;
                     bool gu_pinned = false, dn_pinned = false;
                     auto alloc_stage = [&](uint8_t*& ptr, bool& pinned) {
-                        void* p = nullptr;
-                        if (stage_alloc > 0 && posix_memalign(&p, 4096, stage_alloc) == 0 && p) {
+                        if (stage_alloc == 0) return;
+                        void* p = aligned_alloc_4k(stage_alloc);
+                        if (p) {
                             ptr = reinterpret_cast<uint8_t*>(p);
-                            if (cudaHostRegister(ptr, stage_alloc, cudaHostRegisterDefault) == cudaSuccess) {
+                            if (can_safely_pin_host_bytes((uint64_t) stage_alloc * (uint64_t) (2 * NCARD)) &&
+                                cudaHostRegister(ptr, stage_alloc, cudaHostRegisterDefault) == cudaSuccess) {
                                 pinned = true;
                             } else {
                                 (void) cudaGetLastError();
@@ -1438,12 +1440,12 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                         }
                         if (h_stage_gu) {
                             if (gu_pinned) { (void) cudaHostUnregister(h_stage_gu); (void) cudaGetLastError(); }
-                            std::free(h_stage_gu);
+                            aligned_free_4k(h_stage_gu);
                             h_stage_gu = nullptr;
                         }
                         if (h_stage_dn) {
                             if (dn_pinned) { (void) cudaHostUnregister(h_stage_dn); (void) cudaGetLastError(); }
-                            std::free(h_stage_dn);
+                            aligned_free_4k(h_stage_dn);
                             h_stage_dn = nullptr;
                         }
                     };
@@ -1515,6 +1517,19 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                     // Avoids single giant contiguous cudaHostAlloc OOM on fragmented/smaller RAM hosts while
                     // preserving unified UVA pointers for k_moe_ecache_update and enabling coalesced H2D DMA.
                     const size_t total_backing_bytes = total_exps * max_slot_bytes;
+                    uint64_t mem_avail = 0, mem_reserve = 0;
+                    if (!can_safely_pin_host_bytes((uint64_t) total_backing_bytes * (uint64_t) NCARD,
+                                                   &mem_avail, &mem_reserve)) {
+                        char ebuf[320];
+                        std::snprintf(ebuf, sizeof ebuf,
+                                      "model: refusing to pin %.2f GiB ExpertCache host slabs "
+                                      "(MemAvailable=%.2f GiB, OS reserve=%.2f GiB; free host RAM, "
+                                      "use smaller quant/more VRAM, or override INK_PIN_RESERVE_GIB)",
+                                      (double) ((uint64_t) total_backing_bytes * (uint64_t) NCARD) / (1024.0 * 1024.0 * 1024.0),
+                                      (double) mem_avail / (1024.0 * 1024.0 * 1024.0),
+                                      (double) mem_reserve / (1024.0 * 1024.0 * 1024.0));
+                        throw std::runtime_error(ebuf);
+                    }
                     constexpr size_t kSlabTarget = size_t(3) << 29;  // 1.5 GiB
                     const int n_slabs = std::clamp<int>(
                         (int) ((total_backing_bytes + kSlabTarget - 1) / kSlabTarget), 1, 8);
@@ -1527,9 +1542,9 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                         if (i0 >= total_exps) break;
                         const size_t i1 = std::min(total_exps, i0 + exps_per_slab);
                         const size_t slab_bytes = ((i1 - i0) * max_slot_bytes + 4095ull) & ~4095ull;
-                        void* p = nullptr;
-                        if (posix_memalign(&p, 4096, slab_bytes) != 0 || !p) {
-                            throw std::runtime_error("posix_memalign failed for ExpertCache bulk-pin slab");
+                        void* p = aligned_alloc_4k(slab_bytes);
+                        if (!p) {
+                            throw std::runtime_error("aligned_alloc_4k failed for ExpertCache bulk-pin slab");
                         }
                         PinnedSlab slab{};
                         slab.base = reinterpret_cast<uint8_t*>(p);
@@ -1537,7 +1552,13 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                         const cudaError_t reg = cudaHostRegister(
                             slab.base, slab.bytes, cudaHostRegisterMapped | cudaHostRegisterPortable);
                         if (reg != cudaSuccess) {
-                            std::free(slab.base);
+                            aligned_free_4k(slab.base);
+                            // Atomic rollback of any earlier slabs registered on this card
+                            for (auto& prev : cm.ecache_slabs) {
+                                if (prev.registered) { (void) cudaHostUnregister(prev.base); (void) cudaGetLastError(); }
+                                aligned_free_4k(prev.base);
+                            }
+                            cm.ecache_slabs.clear();
                             ck(reg, "cudaHostRegister ecache slab");
                         }
                         slab.registered = true;

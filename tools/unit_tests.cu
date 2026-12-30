@@ -3137,10 +3137,29 @@ void test_stage4b_vhead_6p2() {
     ck(cudaStreamDestroy(st), "destroy stage4b stream");
 }
 
+void test_dma_ram_reserve_guard() {
+    void* p = aligned_alloc_4k(12345);
+    const bool aligned_ok = (p != nullptr) && ((reinterpret_cast<uintptr_t>(p) & 4095ull) == 0);
+    aligned_free_4k(p);
+    report("DMA 4K aligned slab allocator", aligned_ok, aligned_ok ? "4096B-aligned" : "misaligned/null");
+
+    uint64_t avail = 0, reserve = 0;
+    const bool small_ok = can_safely_pin_host_bytes(16ull << 20, &avail, &reserve);
+    const uint64_t absurd = (avail > 0) ? (avail + (1ull << 30)) : (1ull << 50);
+    const bool big_blocked = (avail == 0) || !can_safely_pin_host_bytes(absurd, nullptr, nullptr);
+    char det[160];
+    std::snprintf(det, sizeof det, "avail=%.2fGiB reserve=%.2fGiB small=%d big_blocked=%d",
+                  (double) avail / (1024.0 * 1024.0 * 1024.0),
+                  (double) reserve / (1024.0 * 1024.0 * 1024.0),
+                  small_ok ? 1 : 0, big_blocked ? 1 : 0);
+    report("DMA OS MemAvailable reserve guard", (avail > 0) && small_ok && big_blocked, det);
+}
+
 }  // namespace
 
 int main() {
     std::printf("=== sfnx-inkling2-pascal Pure-Pascal sm_61 Unit Test Suite (INK_NCARD=%d) ===\n", NCARD);
+    test_dma_ram_reserve_guard();
     test_ring_allreduce();
     test_core_kernels();
     test_attention();

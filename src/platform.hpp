@@ -3,10 +3,12 @@
 // builds without external runtime dependencies.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 
@@ -19,6 +21,7 @@
 #endif
 #include <windows.h>
 #include <io.h>
+#include <malloc.h>
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -137,6 +140,87 @@ inline bool env_flag(const char* key, bool def = false) {
     if (std::strcmp(v, "1") == 0 || std::strcmp(v, "true") == 0 || std::strcmp(v, "yes") == 0) return true;
     if (std::strcmp(v, "0") == 0 || std::strcmp(v, "false") == 0 || std::strcmp(v, "no") == 0) return false;
     throw std::runtime_error(std::string("env ") + key + ": expected 0/1, got '" + v + "'");
+}
+
+// Cross-platform 4096-byte page-aligned host allocation (required for cudaHostRegister DMA slabs).
+inline void* aligned_alloc_4k(size_t bytes) noexcept {
+    if (bytes == 0) return nullptr;
+    const size_t aligned = (bytes + 4095ull) & ~4095ull;
+#ifdef _WIN32
+    return _aligned_malloc(aligned, 4096);
+#else
+    void* p = nullptr;
+    if (posix_memalign(&p, 4096, aligned) != 0) return nullptr;
+    return p;
+#endif
+}
+
+inline void aligned_free_4k(void* p) noexcept {
+    if (!p) return;
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    std::free(p);
+#endif
+}
+
+inline uint64_t host_mem_total_bytes() noexcept {
+#ifdef _WIN32
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    return GlobalMemoryStatusEx(&ms) ? (uint64_t) ms.ullTotalPhys : 0ull;
+#else
+    std::ifstream f("/proc/meminfo");
+    std::string k;
+    uint64_t kb = 0;
+    while (f >> k >> kb) {
+        if (k == "MemTotal:") return kb * 1024ull;
+        std::string rest;
+        std::getline(f, rest);
+    }
+    return 0ull;
+#endif
+}
+
+inline uint64_t host_mem_available_bytes() noexcept {
+#ifdef _WIN32
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    return GlobalMemoryStatusEx(&ms) ? (uint64_t) ms.ullAvailPhys : 0ull;
+#else
+    std::ifstream f("/proc/meminfo");
+    std::string k;
+    uint64_t kb = 0;
+    while (f >> k >> kb) {
+        if (k == "MemAvailable:") return kb * 1024ull;
+        std::string rest;
+        std::getline(f, rest);
+    }
+    return 0ull;
+#endif
+}
+
+// Guard against pinning so much host RAM that the OS / display / GPU driver OOM-kills the desktop.
+// Reserves min(24 GiB, max(4 GiB, total_ram / 4)) by default (matches Z420 24 GiB reserve on 128 GiB
+// workstations while scaling proportionally on 16-32 GiB consumer Pascal rigs). Override via INK_PIN_RESERVE_GIB.
+inline bool can_safely_pin_host_bytes(uint64_t req_bytes,
+                                      uint64_t* out_avail = nullptr,
+                                      uint64_t* out_reserve = nullptr) noexcept {
+    const uint64_t avail = host_mem_available_bytes();
+    const uint64_t total = host_mem_total_bytes();
+    uint64_t reserve = 4ull << 30;
+    if (total > 0) {
+        reserve = std::min<uint64_t>(24ull << 30, std::max<uint64_t>(4ull << 30, total / 4ull));
+    }
+    if (const char* v = std::getenv("INK_PIN_RESERVE_GIB"); v && *v) {
+        char* end = nullptr;
+        const long long gib = std::strtoll(v, &end, 10);
+        if (end && *end == '\0' && gib >= 0) reserve = (uint64_t) gib << 30;
+    }
+    if (out_avail) *out_avail = avail;
+    if (out_reserve) *out_reserve = reserve;
+    if (avail == 0) return true;  // Unknown platform telemetry -> do not falsely block
+    return (avail > reserve) && (req_bytes <= (avail - reserve));
 }
 
 }  // namespace ink
