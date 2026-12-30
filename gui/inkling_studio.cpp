@@ -1070,12 +1070,15 @@ struct PresetOption {
 };
 
 static constexpr PresetOption kPresets[] = {
+    {"2xp6000-pf-q4_1",  "2x Quadro P6000/P40 (48G) · Kraken Wave 2 PF-Q4_1 + DSpark (262K)"},
+    {"2xp6000-pf-q8_0",  "2x Quadro P6000/P40 (48G) · Kraken Wave 2 PF-Q8_0 + DSpark (131K)"},
     {"2xp6000-opt",      "2x Quadro P6000/P40 (48G) · P6000-Optimum + DSpark (262K)"},
     {"2xp6000-q8_0",     "2x Quadro P6000/P40 (48G) · Pure Q8_0 + DSpark (131K)"},
     {"2xp6000-q4_1",     "2x Quadro P6000/P40 (48G) · GP104-Q4_1 + DSpark (262K)"},
     {"1xp6000-opt",      "1x Quadro P6000/P40 (24G) · P6000-Optimum + KV8 (64K)"},
     {"2xp5000-q8_0",     "2x Quadro P5000 (32G) · Pure Q8_0 + KV8 + DSpark (32K)"},
     {"1xp5000-q4_0",     "1x Quadro P5000 (16G) · GP104-Q4_0 + ExpertCache (32K)"},
+    {"2x1080ti-pf-q4_1", "2x GTX 1080 Ti / Titan Xp · Kraken Wave 2 PF-Q4_1 + DSpark (64K, nvdriver)"},
     {"2x1080ti-q4_1",    "2x GTX 1080 Ti / Titan Xp · GP104-Q4_1 + DSpark (64K, nvdriver)"},
     {"4x8gb-gp104-q4_1", "4x 8GB GP104 (1070/1080/P4000) · GP104-Q4_1 + DSpark (64K)"},
     {"2x8gb-gp104-q4_0", "2x 8GB GP104 (1070/1080/P4000) · GP104-Q4_0 + ExpertCache (32K)"},
@@ -2936,7 +2939,10 @@ static gboolean on_telemetry_tick(gpointer) {
                 g_app.mode_synced = true;
                 std::string low = to_lower_ascii(ready_model);
                 const char* pid_match = nullptr;
-                if (low.find("q4_1") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-q4_1";
+                if (low.find("pf-q4_1") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-pf-q4_1";
+                else if (low.find("pf-q8_0") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-pf-q8_0";
+                else if (low.find("pf-q4_1") != std::string::npos && low.find("1080ti") != std::string::npos) pid_match = "2x1080ti-pf-q4_1";
+                else if (low.find("q4_1") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-q4_1";
                 else if (low.find("q8_0") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-q8_0";
                 else if (low.find("optimum") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-opt";
                 else if (low.find("1xp6000") != std::string::npos) pid_match = "1xp6000-opt";
@@ -3024,9 +3030,10 @@ static GtkWidget* build_advanced_settings_tab() {
     add_grid_row(g1, 0, "Model .gguf:", make_entry_with_browse(w.model_entry, g_app.adv.model_path));
 
     w.model_size_combo = gtk_combo_box_text_new();
-    gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "25.91", "Inkling-2-Mini-Q8_0 (25.91 GiB)");
+    gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "25.91", "Inkling-2-Mini PF-Q8_0 / Q8_0 (25.91 GiB)");
     gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "21.88", "Inkling-2-Mini-Q6_K (21.88 GiB)");
     gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "19.62", "Inkling-2-Mini-P6000-Optimum (19.62 GiB)");
+    gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "17.13", "Inkling-2-Mini PF-Q4_1 Kraken Wave 2 (17.13 GiB)");
     gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "14.98", "Inkling-2-Mini-Pascal-GP104-Q4_1 (14.98 GiB)");
     gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "14.51", "Inkling-2-Mini-Pascal-GP104-Q4_0 (14.51 GiB)");
     gtk_combo_box_set_active_id(reinterpret_cast<GtkComboBox*>(w.model_size_combo), "19.62");
@@ -3284,9 +3291,9 @@ static int run_self_test(bool live) {
               sr.dspark_acc > 0.75 && sr.dspark_tok_per_rd > 4.2 && sr.reasoning_tokens == 7);
     }
     {
-        check("Inkling-2 7-level effort_map & 9-preset GP104/GP102 table",
+        check("Inkling-2 7-level effort_map & 12-preset GP104/GP102 table",
               kNumEfforts == 7 && std::strcmp(kEfforts[0].key, "none") == 0 &&
-              std::strcmp(kEfforts[6].key, "max") == 0 && kNumPresets == 9);
+              std::strcmp(kEfforts[6].key, "max") == 0 && kNumPresets == 12);
     }
     {
         AdvancedSettings p6000;

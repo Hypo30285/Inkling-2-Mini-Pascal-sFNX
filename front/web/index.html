@@ -209,12 +209,15 @@
   <div class="modebar">
     <strong>Mode:</strong>
     <select id="mode-sel">
+      <option value="2xp6000-pf-q4_1">2× Quadro P6000 / P40 (48 GB) · Kraken Wave 2 PF-Q4_1 + DSpark (262K)</option>
+      <option value="2xp6000-pf-q8_0">2× Quadro P6000 / P40 (48 GB) · Kraken Wave 2 PF-Q8_0 + DSpark (131K)</option>
       <option value="2xp6000-opt">2× Quadro P6000 / P40 (48 GB) · P6000-Optimum + DSpark (262K)</option>
       <option value="2xp6000-q8_0">2× Quadro P6000 / P40 (48 GB) · Pure Q8_0 + DSpark (131K)</option>
       <option value="2xp6000-q4_1">2× Quadro P6000 / P40 (48 GB) · GP104-Q4_1 + DSpark (262K, Max Free VRAM)</option>
       <option value="1xp6000-opt">1× Quadro P6000 / P40 (24 GB) · P6000-Optimum + KV8 + DSpark (64K)</option>
       <option value="2xp5000-q8_0">2× Quadro P5000 (32 GB) · Pure Q8_0 + KV8 + DSpark (32K)</option>
       <option value="1xp5000-q4_0">1× Quadro P5000 (16 GB) · GP104-Q4_0 + KV8 + ExpertCache (32K)</option>
+      <option value="2x1080ti-pf-q4_1">2× GTX 1080 Ti / Titan Xp (22 GB) · Kraken Wave 2 PF-Q4_1 + DSpark (64K, nvdriver)</option>
       <option value="2x1080ti-q4_1">2× GTX 1080 Ti / Titan Xp (22 GB) · GP104-Q4_1 + DSpark (64K, nvdriver)</option>
       <option value="4x8gb-gp104-q4_1">4× 8 GB GP104 (1070/1080/P4000) · GP104-Q4_1 + DSpark (64K)</option>
       <option value="2x8gb-gp104-q4_0">2× 8 GB GP104 (1070/1080/P4000) · GP104-Q4_0 + KV8 + ExpertCache (32K)</option>
@@ -296,9 +299,10 @@
           <div class="field-row"><label>Model .gguf</label><input class="ctrl-input" id="s-model" value="models/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf"></div>
           <div class="field-row"><label>Model Size (GiB)</label>
             <select class="ctrl-select" id="s-model-size">
-              <option value="25.91">Inkling-2-Mini-Q8_0 (25.91 GiB)</option>
+              <option value="25.91">Inkling-2-Mini PF-Q8_0 / Q8_0 (25.91 GiB)</option>
               <option value="21.88">Inkling-2-Mini-Q6_K (21.88 GiB)</option>
               <option value="19.62" selected>Inkling-2-Mini-P6000-Optimum (19.62 GiB)</option>
+              <option value="17.13">Inkling-2-Mini PF-Q4_1 Kraken Wave 2 (17.13 GiB)</option>
               <option value="14.98">Inkling-2-Mini-Pascal-GP104-Q4_1 (14.98 GiB)</option>
               <option value="14.51">Inkling-2-Mini-Pascal-GP104-Q4_0 (14.51 GiB)</option>
             </select>

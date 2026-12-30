@@ -21,12 +21,15 @@ usage() {
 Usage: serve/inkling_ctl.sh [--host HOST] [--port PORT] <--switch PROFILE | --apply-custom FILE | --stop | --status | --list>
 
 Hardware Presets (GP102 & GP104 Pure Pascal sm_61):
+  2xp6000-pf-q4_1   2x Quadro P6000 / P40 (48 GB) · Kraken Wave 2 PF-Q4_1 + DSpark (262K)
+  2xp6000-pf-q8_0   2x Quadro P6000 / P40 (48 GB) · Kraken Wave 2 PF-Q8_0 + DSpark (131K)
   2xp6000-q8_0      2x Quadro P6000 / P40 (48 GB) · Pure Q8_0 + DSpark (131K)
   2xp6000-opt       2x Quadro P6000 / P40 (48 GB) · P6000-Optimum + DSpark (262K)
   2xp6000-q4_1      2x Quadro P6000 / P40 (48 GB) · GP104-Q4_1 + DSpark (262K, max free VRAM)
   1xp6000-opt       1x Quadro P6000 / P40 (24 GB) · P6000-Optimum + KV8 + DSpark (64K)
   2xp5000-q8_0      2x Quadro P5000 (32 GB)       · Pure Q8_0 + KV8 + DSpark (32K)
   1xp5000-q4_0      1x Quadro P5000 (16 GB)       · GP104-Q4_0 + KV8 + ExpertCache (32K)
+  2x1080ti-pf-q4_1  2x GTX 1080 Ti / Titan Xp     · Kraken Wave 2 PF-Q4_1 + DSpark (64K, nvdriver)
   2x1080ti-q4_1     2x GTX 1080 Ti / Titan Xp     · GP104-Q4_1 + DSpark (64K, requires nvdriver)
   4x8gb-gp104-q4_1  4x 8 GB GP104 (1070/1080/P4K) · GP104-Q4_1 + DSpark (64K, nvdriver for GTX)
   2x8gb-gp104-q4_0  2x 8 GB GP104 (1070/1080/P4K) · GP104-Q4_0 + KV8 + ExpertCache (32K)
@@ -35,12 +38,15 @@ EOF
 
 profile_to_config() {
     case "$1" in
+        2xp6000-pf-q4_1)  echo "serve/2xp6000-pf-q4_1.json" ;;
+        2xp6000-pf-q8_0)  echo "serve/2xp6000-pf-q8_0.json" ;;
         2xp6000-q8_0)     echo "serve/2xp6000-q8_0.json" ;;
         2xp6000-opt)      echo "serve/2xp6000-opt.json" ;;
         2xp6000-q4_1)     echo "serve/2xp6000-q4_1.json" ;;
         1xp6000-opt)      echo "serve/1xp6000-opt.json" ;;
         2xp5000-q8_0)     echo "serve/2xp5000-q8_0.json" ;;
         1xp5000-q4_0)     echo "serve/1xp5000-q4_0.json" ;;
+        2x1080ti-pf-q4_1) echo "serve/2x1080ti-pf-q4_1.json" ;;
         2x1080ti-q4_1)    echo "serve/2x1080ti-q4_1.json" ;;
         4x8gb-gp104-q4_1) echo "serve/4x8gb-gp104-q4_1.json" ;;
         2x8gb-gp104-q4_0) echo "serve/2x8gb-gp104-q4_0.json" ;;
