@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -140,6 +141,16 @@ inline bool env_flag(const char* key, bool def = false) {
     if (std::strcmp(v, "1") == 0 || std::strcmp(v, "true") == 0 || std::strcmp(v, "yes") == 0) return true;
     if (std::strcmp(v, "0") == 0 || std::strcmp(v, "false") == 0 || std::strcmp(v, "no") == 0) return false;
     throw std::runtime_error(std::string("env ") + key + ": expected 0/1, got '" + v + "'");
+}
+
+inline double env_double(const char* key, double def) {
+    const char* v = std::getenv(key);
+    if (!v || !*v) return def;
+    char* end = nullptr;
+    const double x = std::strtod(v, &end);
+    if (!end || *end != '\0' || !std::isfinite(x))
+        throw std::runtime_error(std::string("env ") + key + ": invalid float '" + v + "'");
+    return x;
 }
 
 // Cross-platform 4096-byte page-aligned host allocation (required for cudaHostRegister DMA slabs).

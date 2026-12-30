@@ -25,6 +25,8 @@ constexpr int TOK_INVOKE_TOOL_JS  = 200049;  // <|content_invoke_tool_json|>
 
 struct SamplingParams {
     float temp = 0.0f;
+    float dyntemp_range = 0.0f;    // >0: entropy-adapted T in [max(0, temp-range), temp+range]
+    float dyntemp_exp = 1.0f;      // exponent on normalized Shannon entropy u = clamp(H / ln(min(k,64)), 0, 1)
     float top_p = 1.0f;
     int top_k = 0;                 // 0 = disabled (uses full GPU Top-128)
     float min_p = 0.0f;
@@ -126,8 +128,47 @@ inline PenaltyRow build_penalty_row(const std::vector<int>& history, const Sampl
     return row;
 }
 
+// Entropy-driven dynamic temperature (DynTemp / EDT) over sorted Top-K candidates.
+// Uses base-1.0 double softmax Shannon entropy H normalized against H_ref = ln(min(k, 64))
+// so both Target (Top-128) and DSpark (Top-64) share the exact same entropy scale.
+// Returns sp.temp unchanged when sp.temp <= 0 or sp.dyntemp_range <= 0.
+inline float compute_dyntemp(const std::vector<Cand>& sorted_cands, const SamplingParams& sp,
+                             int k, double* out_entropy = nullptr) {
+    if (out_entropy) *out_entropy = 0.0;
+    if (sp.temp <= 0.0f || sp.dyntemp_range <= 0.0f || k <= 1) return sp.temp;
+
+    const double min_t = std::max(0.0, (double) sp.temp - (double) sp.dyntemp_range);
+    const double max_t = (double) sp.temp + (double) sp.dyntemp_range;
+    const double max_l = (double) sorted_cands[0].val;
+
+    std::vector<double> p0((size_t) k);
+    double sum0 = 0.0;
+    for (int i = 0; i < k; ++i) {
+        p0[(size_t) i] = std::exp((double) sorted_cands[(size_t) i].val - max_l);
+        sum0 += p0[(size_t) i];
+    }
+    if (sum0 <= 0.0 || !std::isfinite(sum0)) return (float) min_t;
+
+    double H = 0.0;
+    const double inv_sum0 = 1.0 / sum0;
+    for (int i = 0; i < k; ++i) {
+        const double pi = p0[(size_t) i] * inv_sum0;
+        if (pi > 1e-18) H -= pi * std::log(pi);
+    }
+    if (out_entropy) *out_entropy = H;
+
+    const int ref_k = std::min(k, 64);
+    const double h_ref = std::log((double) ref_k);
+    double u = (h_ref > 0.0) ? (H / h_ref) : 0.0;
+    if (u < 0.0) u = 0.0;
+    if (u > 1.0) u = 1.0;
+    const double gamma = (sp.dyntemp_exp > 0.0f) ? (double) sp.dyntemp_exp : 1.0;
+    const double t_eff = min_t + (max_t - min_t) * std::pow(u, gamma);
+    return (float) t_eff;
+}
+
 // Convert sorted (logit desc, id asc) candidates into a normalized sampling distribution.
-// Order: top_k -> temperature softmax (double) -> min_p -> top_p -> renormalize.
+// Order: top_k -> optional entropy DynTemp -> temperature softmax (double) -> min_p -> top_p -> renormalize.
 inline Dist make_dist(const std::vector<Cand>& sorted_cands, const SamplingParams& sp) {
     Dist d;
     if (sorted_cands.empty()) return d;
@@ -140,7 +181,14 @@ inline Dist make_dist(const std::vector<Cand>& sorted_cands, const SamplingParam
     const int n_all = (int) sorted_cands.size();
     const int k = (sp.top_k > 0 && sp.top_k < n_all) ? sp.top_k : n_all;
 
-    const double inv_t = 1.0 / (double) sp.temp;
+    const float eff_temp = compute_dyntemp(sorted_cands, sp, k);
+    if (eff_temp <= 1e-5f) {
+        d.ids.push_back(sorted_cands[0].id);
+        d.probs.push_back(1.0);
+        return d;
+    }
+
+    const double inv_t = 1.0 / (double) eff_temp;
     const double max_l = (double) sorted_cands[0].val;
     std::vector<double> probs((size_t) k);
     double sum_p = 0.0;
@@ -234,5 +282,119 @@ inline SpecResult spec_accept_or_resample(const Dist& p, const Dist& q, int draf
     res.accepted = false;
     return res;
 }
+
+// Rolling N-gram reasoning-loop detector & temporary temperature burst controller for <|content_thinking|>.
+// Zero effect on clean traces (temp_boost() == 0.0f). When a non-overlapping N-gram (default 12 tokens)
+// repeats >= min_repeats (default 3) times inside the recent window (default 256 tokens), temporarily
+// boosts thinking temperature by +boost_delta (capped at max_temp) for burst_tokens (default 32), then
+// auto-cools back to baseline. After max_bursts (default 3) consecutive unescaped bursts, flags
+// should_force_close() so the model cleanly closes thinking and salvages its answer.
+struct ThinkLoopGuard {
+    int ngram_n = 12;
+    int window = 256;
+    int min_repeats = 3;
+    float boost_delta = 0.25f;
+    float max_temp = 0.95f;
+    int burst_tokens = 32;
+    int max_bursts = 3;
+
+    std::vector<int> think_hist;
+    std::vector<uint64_t> hashes;
+    int burst_rem = 0;
+    int consec_bursts = 0;
+    int total_bursts = 0;
+    int clean_since_burst = 0;
+    bool force_close = false;
+
+    void reset() {
+        think_hist.clear();
+        hashes.clear();
+        burst_rem = 0;
+        consec_bursts = 0;
+        total_bursts = 0;
+        clean_since_burst = 0;
+        force_close = false;
+    }
+
+    bool enabled() const {
+        return boost_delta > 0.0f && ngram_n >= 4 && min_repeats >= 2 && burst_tokens > 0;
+    }
+
+    float temp_boost() const { return (burst_rem > 0) ? boost_delta : 0.0f; }
+
+    float apply_temp(float base_think_temp) const {
+        if (burst_rem <= 0 || boost_delta <= 0.0f) return base_think_temp;
+        return std::min(max_temp, base_think_temp + boost_delta);
+    }
+
+    bool should_force_close() const { return force_close; }
+
+    void observe(int tok, bool in_think) {
+        if (!in_think) {
+            burst_rem = 0;
+            consec_bursts = 0;
+            clean_since_burst = 0;
+            return;
+        }
+        if (!enabled() || tok < 0 || tok >= 200000) return;
+
+        if (burst_rem > 0) {
+            --burst_rem;
+            if (burst_rem == 0) clean_since_burst = 0;
+        } else if (consec_bursts > 0) {
+            ++clean_since_burst;
+            if (clean_since_burst >= burst_tokens) {
+                consec_bursts = 0;
+                clean_since_burst = 0;
+            }
+        }
+
+        think_hist.push_back(tok);
+        const int sz = (int) think_hist.size();
+        if (sz < ngram_n) return;
+
+        uint64_t h = 0xcbf29ce484222325ULL;
+        for (int i = sz - ngram_n; i < sz; ++i) {
+            h ^= (uint64_t) (uint32_t) think_hist[(size_t) i] + 0x9e3779b97f4a7c15ULL;
+            h *= 0x100000001b3ULL;
+        }
+        hashes.push_back(h);
+
+        if (burst_rem > 0) return;
+
+        const int n_h = (int) hashes.size();
+        const int scan_start = std::max(0, n_h - window);
+        int hits = 1;
+        int last_hit = n_h - 1;
+        const int off_cur = sz - ngram_n;
+        for (int j = n_h - 1 - ngram_n; j >= scan_start; --j) {
+            if (hashes[(size_t) j] == h && (last_hit - j) >= ngram_n) {
+                bool eq = true;
+                for (int k = 0; k < ngram_n; ++k) {
+                    if (think_hist[(size_t) (j + k)] != think_hist[(size_t) (off_cur + k)]) {
+                        eq = false;
+                        break;
+                    }
+                }
+                if (eq) {
+                    ++hits;
+                    last_hit = j;
+                    if (hits >= min_repeats) break;
+                }
+            }
+        }
+
+        if (hits >= min_repeats) {
+            ++consec_bursts;
+            ++total_bursts;
+            clean_since_burst = 0;
+            if (max_bursts > 0 && consec_bursts > max_bursts) {
+                force_close = true;
+            } else {
+                burst_rem = burst_tokens;
+            }
+        }
+    }
+};
 
 }  // namespace ink

@@ -597,6 +597,18 @@ class EngineIPCClient:
             cmd["thinking_budget_tokens"] = int(params["thinking_budget_tokens"])
         if params.get("answer_reserve_tokens") is not None:
             cmd["answer_reserve_tokens"] = int(params["answer_reserve_tokens"])
+        if params.get("dyntemp_range") is not None:
+            cmd["dyntemp_range"] = float(params["dyntemp_range"])
+        if params.get("dyntemp_exp") is not None:
+            cmd["dyntemp_exp"] = float(params["dyntemp_exp"])
+        if params.get("think_loop_boost") is not None:
+            cmd["think_loop_boost"] = float(params["think_loop_boost"])
+        if params.get("think_loop_burst_tokens") is not None:
+            cmd["think_loop_burst_tokens"] = int(params["think_loop_burst_tokens"])
+        if params.get("think_loop_max_bursts") is not None:
+            cmd["think_loop_max_bursts"] = int(params["think_loop_max_bursts"])
+        if params.get("think_loop_ngram") is not None:
+            cmd["think_loop_ngram"] = int(params["think_loop_ngram"])
 
         try:
             self._send_json(cmd)
@@ -651,6 +663,9 @@ class EngineIPCClient:
                     "predicted_per_second": round((tg_tok * 1000.0 / tg_ms), 2) if tg_ms > 0 else 0.0,
                     "dspark_acc": round(float(done_ev.get("dspark_acc") or 0.0), 4),
                     "dspark_tok_per_rd": round(float(done_ev.get("dspark_tok_per_rd") or 0.0), 2),
+                    "prefix_reused": int(done_ev.get("prefix_reused") or 0),
+                    "suffix_accepted": int(done_ev.get("suffix_accepted") or 0),
+                    "think_loop_bursts": int(done_ev.get("think_loop_bursts") or 0),
                 }
 
     def cancel(self, req_id: int) -> None:
@@ -1110,6 +1125,12 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
         frequency_penalty = float(body.get("frequency_penalty", samp_cfg.get("frequency_penalty", 0.0)))
         penalty_last_n = int(body.get("penalty_last_n", samp_cfg.get("penalty_last_n", 4096)))
         seed = int(body.get("seed", samp_cfg.get("seed", 0)) or 0)
+        dyntemp_range = body.get("dyntemp_range", samp_cfg.get("dyntemp_range"))
+        dyntemp_exp = body.get("dyntemp_exp", samp_cfg.get("dyntemp_exp"))
+        think_loop_boost = body.get("think_loop_boost", samp_cfg.get("think_loop_boost"))
+        think_loop_burst_tokens = body.get("think_loop_burst_tokens", samp_cfg.get("think_loop_burst_tokens"))
+        think_loop_max_bursts = body.get("think_loop_max_bursts", samp_cfg.get("think_loop_max_bursts"))
+        think_loop_ngram = body.get("think_loop_ngram", samp_cfg.get("think_loop_ngram"))
 
         think_budget = body.get("reasoning_budget_tokens")
         if think_budget is None:
@@ -1150,6 +1171,12 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
             "answer_reserve_tokens": answer_reserve,
             "repeat_stop_tokens": repeat_stop,
             "reasoning_close_retry": close_retry,
+            "dyntemp_range": dyntemp_range,
+            "dyntemp_exp": dyntemp_exp,
+            "think_loop_boost": think_loop_boost,
+            "think_loop_burst_tokens": think_loop_burst_tokens,
+            "think_loop_max_bursts": think_loop_max_bursts,
+            "think_loop_ngram": think_loop_ngram,
             "_initial_parser_mode": initial_parser_mode,
         }
         if "_mock_tokens" in body and st.ipc.mock_mode:

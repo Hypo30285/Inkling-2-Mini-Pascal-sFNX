@@ -3959,6 +3959,110 @@ void test_varloop_schedule() {
     report("Variable loop_passes (1..6) virtual schedule & global layer counts", ok, det);
 }
 
+void test_temperature_adaptation() {
+    std::printf("\n--- [15] Entropy DynTemp & N-Gram Loop-Triggered Temperature Burst ---\n");
+    // 1. DynTemp bounds, monotonicity, and zero-range / zero-temp identity
+    std::vector<Cand> peaked, branch4, uniform64;
+    for (int i = 0; i < 64; ++i) {
+        peaked.push_back({(i == 0) ? 14.0f : 0.0f, i});
+        branch4.push_back({(i < 4) ? 8.0f : -4.0f, i});
+        uniform64.push_back({1.0f, i});
+    }
+    SamplingParams sp_dyn;
+    sp_dyn.temp = 0.50f;
+    sp_dyn.dyntemp_range = 0.35f;
+    sp_dyn.dyntemp_exp = 0.70f;
+
+    double h_peak = 0.0, h_mid = 0.0, h_uni = 0.0;
+    const float t_peak = compute_dyntemp(peaked, sp_dyn, 64, &h_peak);
+    const float t_mid  = compute_dyntemp(branch4, sp_dyn, 64, &h_mid);
+    const float t_uni  = compute_dyntemp(uniform64, sp_dyn, 64, &h_uni);
+
+    SamplingParams sp_zero = sp_dyn;
+    sp_zero.temp = 0.0f;
+    const Dist d_greedy = make_dist(uniform64, sp_zero);
+
+    SamplingParams sp_snap = sp_dyn;
+    sp_snap.temp = 0.35f;
+    sp_snap.dyntemp_range = 0.35f;  // min_t = 0.0 -> zero-entropy peak safely snaps to greedy
+    std::vector<Cand> exact_peak = {{1000.0f, 0}, {0.0f, 1}, {0.0f, 2}, {0.0f, 3}};
+    const Dist d_snap = make_dist(exact_peak, sp_snap);
+
+    bool dyn_ok = (t_peak >= 0.149f && t_peak <= 0.165f) &&
+                  (t_mid > t_peak + 0.10f && t_mid < t_uni - 0.10f) &&
+                  (std::fabs(t_uni - 0.85f) < 1e-4f) &&
+                  (h_peak < 1e-3 && h_mid > 1.35 && h_mid < 1.42 && h_uni > 4.15) &&
+                  (d_greedy.ids.size() == 1 && d_greedy.ids[0] == 0 && d_greedy.probs[0] == 1.0) &&
+                  (d_snap.ids.size() == 1 && d_snap.ids[0] == 0 && std::isfinite(d_snap.probs[0]));
+
+    // 2. Exact Leviathan/Chen speculative verification parity under DynTemp (200K Monte Carlo trials)
+    std::vector<Cand> p_cands = {{3.1f, 10}, {2.6f, 20}, {2.2f, 30}, {1.7f, 40}, {0.9f, 50}, {0.1f, 60}};
+    std::vector<Cand> q_cands = {{2.9f, 10}, {2.8f, 20}, {1.9f, 30}, {1.8f, 40}, {0.5f, 50}, {0.4f, 60}};
+    const Dist p_dyn = make_dist(p_cands, sp_dyn);
+    const Dist q_dyn = make_dist(q_cands, sp_dyn);
+    uint64_t rng = 0x51a7f3c91d0e4b21ULL;
+    const int N_TRIALS = 200000;
+    std::vector<int> counts(70, 0);
+    for (int t = 0; t < N_TRIALS; ++t) {
+        const int draft_tok = draw_dist(q_dyn, rng);
+        const auto sr = spec_accept_or_resample(p_dyn, q_dyn, draft_tok, rng);
+        if (sr.token >= 0 && sr.token < 70) ++counts[(size_t) sr.token];
+    }
+    double max_err = 0.0;
+    for (size_t i = 0; i < p_dyn.ids.size(); ++i) {
+        const double emp = (double) counts[(size_t) p_dyn.ids[i]] / (double) N_TRIALS;
+        max_err = std::max(max_err, std::fabs(emp - p_dyn.probs[i]));
+    }
+    bool parity_ok = (max_err < 0.004);
+
+    // 3. ThinkLoopGuard: zero noise on clean trace, burst + auto-cooldown, and force_close escalation
+    ThinkLoopGuard lg;
+    lg.ngram_n = 12;
+    lg.window = 256;
+    lg.min_repeats = 3;
+    lg.boost_delta = 0.25f;
+    lg.max_temp = 0.95f;
+    lg.burst_tokens = 16;
+    lg.max_bursts = 3;
+
+    // 3a. Clean trace (300 unique tokens) -> 0 bursts, 0 boost
+    for (int i = 0; i < 300; ++i) lg.observe(1000 + i, true);
+    const bool clean_ok = (lg.total_bursts == 0 && lg.temp_boost() == 0.0f &&
+                           std::fabs(lg.apply_temp(0.6f) - 0.6f) < 1e-6f && !lg.should_force_close());
+
+    // 3b. Inject 12-token reasoning loop 3x -> triggers burst #1 (0.6 -> 0.85), then cools down on clean tokens
+    for (int rep = 0; rep < 3; ++rep) {
+        for (int k = 0; k < 12; ++k) lg.observe(5000 + k, true);
+    }
+    const bool burst1_ok = (lg.total_bursts == 1 && std::fabs(lg.apply_temp(0.6f) - 0.85f) < 1e-5f &&
+                            !lg.should_force_close());
+    // Feed 32 unique tokens -> burst expires and streak resets
+    for (int i = 0; i < 32; ++i) lg.observe(9000 + i, true);
+    const bool cool_ok = (lg.temp_boost() == 0.0f && lg.consec_bursts == 0 && !lg.should_force_close());
+
+    // 3c. Leaving <think> immediately clears any active boost
+    for (int rep = 0; rep < 3; ++rep) {
+        for (int k = 0; k < 12; ++k) lg.observe(6000 + k, true);
+    }
+    const bool burst_before_exit = (lg.temp_boost() > 0.2f);
+    lg.observe(TOK_CONTENT_TEXT, false);
+    const bool exit_clears_ok = burst_before_exit && (lg.temp_boost() == 0.0f);
+
+    // 3d. Persistent unescaped loop triggers max_bursts+1 -> should_force_close()
+    lg.reset();
+    for (int step = 0; step < 400 && !lg.should_force_close(); ++step) {
+        lg.observe(7000 + (step % 12), true);
+    }
+    const bool esc_ok = lg.should_force_close() && (lg.total_bursts == 4);
+
+    char det[192];
+    std::snprintf(det, sizeof det, "T=(%.3f,%.3f,%.3f) mc_err=%.4f clean=%d burst=%d cool=%d exit=%d esc=%d",
+                  t_peak, t_mid, t_uni, max_err,
+                  clean_ok ? 1 : 0, burst1_ok ? 1 : 0, cool_ok ? 1 : 0, exit_clears_ok ? 1 : 0, esc_ok ? 1 : 0);
+    report("DynTemp entropy scaling, Leviathan/Chen parity & ThinkLoopGuard",
+           dyn_ok && parity_ok && clean_ok && burst1_ok && cool_ok && exit_clears_ok && esc_ok, det);
+}
+
 }  // namespace
 
 int main() {
@@ -3971,6 +4075,7 @@ int main() {
     test_prefix_cache_invariants();
     test_loop_core_ecache_priority_and_parallel_dma();
     test_varloop_schedule();
+    test_temperature_adaptation();
     test_ring_allreduce();
     test_core_kernels();
     test_attention();

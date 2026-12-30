@@ -287,6 +287,12 @@ int main() {
                 base_sp.temp             = (float) json_num(line, "temp", 0.0);
                 const float think_temp   = (float) json_num(line, "think_temp", base_sp.temp);
                 const float ans_temp     = (float) json_num(line, "ans_temp", base_sp.temp);
+                const float dyntemp_range = std::max(0.0f, (float) json_num(
+                    line, "dyntemp_range", ink::env_double("INK_DYNTEMP_RANGE", 0.0)));
+                const float dyntemp_exp   = std::max(0.05f, (float) json_num(
+                    line, "dyntemp_exp", ink::env_double("INK_DYNTEMP_EXP", 1.0)));
+                base_sp.dyntemp_range    = dyntemp_range;
+                base_sp.dyntemp_exp      = dyntemp_exp;
                 base_sp.top_p            = (float) json_num(line, "top_p", 0.95);
                 base_sp.top_k            = (int)   json_num(line, "top_k", 0);
                 base_sp.min_p            = (float) json_num(line, "min_p", 0.0);
@@ -296,6 +302,16 @@ int main() {
                 base_sp.penalty_last_n   = (int)   json_num(line, "penalty_last_n", 64);
                 base_sp.seed             = (uint64_t) json_num(line, "seed", 0);
                 uint64_t rng = base_sp.seed ? base_sp.seed : 0x9e3779b97f4a7c15ULL;
+
+                ink::ThinkLoopGuard loop_guard;
+                loop_guard.boost_delta = std::max(0.0f, (float) json_num(
+                    line, "think_loop_boost", ink::env_double("INK_THINK_LOOP_BOOST", 0.25)));
+                loop_guard.burst_tokens = std::max(1, (int) json_num(
+                    line, "think_loop_burst_tokens", (double) ink::env_int("INK_THINK_LOOP_BURST", 32)));
+                loop_guard.max_bursts = std::max(0, (int) json_num(
+                    line, "think_loop_max_bursts", (double) ink::env_int("INK_THINK_LOOP_MAX_BURSTS", 3)));
+                loop_guard.ngram_n = std::max(4, std::min(32, (int) json_num(
+                    line, "think_loop_ngram", (double) ink::env_int("INK_THINK_LOOP_NGRAM", 12))));
 
                 int thinking_budget = (int) json_num(line, "thinking_budget_tokens", 0);
                 if (thinking_budget <= 0) {
@@ -326,7 +342,9 @@ int main() {
 
                 auto active_sp = [&](bool th) {
                     ink::SamplingParams r = base_sp;
-                    r.temp = th ? think_temp : ans_temp;
+                    r.temp = th ? loop_guard.apply_temp(think_temp) : ans_temp;
+                    r.dyntemp_range = (r.temp > 0.0f) ? dyntemp_range : 0.0f;
+                    r.dyntemp_exp   = dyntemp_exp;
                     return r;
                 };
 
@@ -341,6 +359,7 @@ int main() {
                     } else if (in_think) {
                         ++think_tokens;
                     }
+                    loop_guard.observe(tok, in_think);
                     if (tok == rep_tok) ++rep_run;
                     else { rep_tok = tok; rep_run = 1; }
                 };
@@ -420,6 +439,7 @@ int main() {
                     if (thinking_budget > 0 && think_tokens >= thinking_budget) return true;
                     if (answer_reserve > 0 && (max_tokens - gen_count) <= answer_reserve) return true;
                     if (repeat_stop > 0 && rep_run >= repeat_stop) return true;
+                    if (loop_guard.should_force_close()) return true;
                     return false;
                 };
 
@@ -443,6 +463,7 @@ int main() {
                     saw_text_channel = true;
                     closed_once = true;
                     rep_run = 0;
+                    loop_guard.reset();
                 };
 
                 emit_tok(cur_tok, false);
@@ -505,23 +526,24 @@ int main() {
                         for (int d : drafts) win.push_back(d);
                         draft_proposed += (long long) drafts.size();
 
-                        // Determine BEFORE verify() if top_tokens() is definitely needed (e.g. T_think=0.6 or penalties)
+                        // Determine BEFORE verify() if top_tokens() is definitely needed (e.g. T_think=0.6 or loop burst or penalties)
                         // so 6+2 LM head runs ONCE per round (skip_head=true -> vhead_top_tokens_6p2 only), not twice!
+                        const float eff_think_temp = loop_guard.apply_temp(think_temp);
                         bool draft_has_think = false;
-                        if (!in_think && ans_temp <= 0.0f && !penalize && think_temp > 0.0f) {
+                        if (!in_think && ans_temp <= 0.0f && !penalize && eff_think_temp > 0.0f) {
                             for (int tok : drafts) {
                                 if (tok == ink::TOK_CONTENT_THINK) { draft_has_think = true; break; }
                             }
                         }
                         const bool known_need_topk = penalize
-                            || (in_think ? (think_temp > 0.0f || ans_temp > 0.0f)
+                            || (in_think ? (eff_think_temp > 0.0f || ans_temp > 0.0f)
                                          : (ans_temp > 0.0f || draft_has_think));
 
                         const auto greedy = engine->verify(win, known_need_topk);
                         const int T = (int) win.size();
 
                         bool flip_to_stoch_think = draft_has_think;
-                        if (!known_need_topk && !in_think && ans_temp <= 0.0f && !penalize && think_temp > 0.0f) {
+                        if (!known_need_topk && !in_think && ans_temp <= 0.0f && !penalize && eff_think_temp > 0.0f) {
                             for (int tok : greedy) {
                                 if (tok == ink::TOK_CONTENT_THINK) { flip_to_stoch_think = true; break; }
                             }
@@ -639,7 +661,10 @@ int main() {
                     << ",\"dspark_acc\":" << acc << ",\"dspark_tok_per_rd\":" << tpr
                     << ",\"suffix_rounds\":" << suffix_rounds
                     << ",\"suffix_proposed\":" << suffix_proposed
-                    << ",\"suffix_accepted\":" << suffix_accepted << "}";
+                    << ",\"suffix_accepted\":" << suffix_accepted
+                    << ",\"think_loop_bursts\":" << loop_guard.total_bursts
+                    << ",\"dyntemp_range\":" << dyntemp_range
+                    << ",\"dyntemp_exp\":" << dyntemp_exp << "}";
                 emit_line(oss.str());
                 continue;
             }
