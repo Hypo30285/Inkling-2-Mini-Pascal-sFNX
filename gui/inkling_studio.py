@@ -56,6 +56,7 @@ EFFORT_OPTIONS: List[Tuple[str, str, float]] = [
 ]
 
 PRESET_OPTIONS: List[Tuple[str, str]] = [
+    ("2xp6000-pf-opt",   "2x Quadro P6000/P40 (48G) · Kraken Wave 2 Loop-Aware PF-Optimum + DSpark (262K)"),
     ("2xp6000-pf-q4_1",  "2x Quadro P6000/P40 (48G) · Kraken Wave 2 PF-Q4_1 + DSpark (262K)"),
     ("2xp6000-pf-q8_0",  "2x Quadro P6000/P40 (48G) · Kraken Wave 2 PF-Q8_0 + DSpark (131K)"),
     ("2xp6000-opt",      "2x Quadro P6000/P40 (48G) · P6000-Optimum + DSpark (262K)"),
@@ -74,8 +75,9 @@ MODEL_SIZE_PROFILES: List[Tuple[str, float]] = [
     ("Inkling-2-Mini PF-Q8_0 / Q8_0 (25.91 GiB)", 25.91),
     ("Inkling-2-Mini-Q6_K (21.88 GiB)", 21.88),
     ("Inkling-2-Mini-P6000-Optimum (19.62 GiB)", 19.62),
-    ("Inkling-2-Mini PF-Q4_1 Kraken Wave 2 (17.13 GiB)", 17.13),
-    ("Inkling-2-Mini-Pascal-GP104-Q4_1 (14.98 GiB)", 14.98),
+    ("Inkling-2-Mini PF-P6000-Optimum Loop-Aware (18.61 GiB)", 18.61),
+    ("Inkling-2-Mini PF-Q4_1 v2 / GP104-Q4_1 (14.98 GiB)", 14.98),
+    ("Inkling-2-Mini PF-Q4_1 Legacy F32-head (17.13 GiB)", 17.13),
     ("Inkling-2-Mini-Pascal-GP104-Q4_0 (14.51 GiB)", 14.51),
 ]
 
@@ -1468,8 +1470,8 @@ def run_self_test() -> int:
             failed += 1
             print(f"[FAIL] {label}" + (f" ({detail})" if detail else ""))
 
-    check("7-level Inkling-2 effort map & 12-preset hardware table",
-          len(EFFORT_OPTIONS) == 7 and EFFORT_OPTIONS[0][0] == "none" and EFFORT_OPTIONS[-1][0] == "max" and len(PRESET_OPTIONS) == 12)
+    check("7-level Inkling-2 effort map & 13-preset hardware table",
+          len(EFFORT_OPTIONS) == 7 and EFFORT_OPTIONS[0][0] == "none" and EFFORT_OPTIONS[-1][0] == "max" and len(PRESET_OPTIONS) == 13)
 
     f_p6000 = compute_vram_fit(AdvancedSettings(model_size_gib=19.62, ncard=2, card_vram_mib=24576, max_ctx=262144, kv8=False))
     f_1080ti = compute_vram_fit(AdvancedSettings(model_size_gib=14.98, ncard=2, card_vram_mib=11264, max_ctx=65536, kv8=True))

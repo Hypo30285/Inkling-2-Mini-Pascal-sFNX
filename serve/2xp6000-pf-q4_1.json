@@ -42,9 +42,9 @@
     "penalty_last_n": 4096,
     "seed": 0
   },
-  "driver_note": "Kraken Wave 2 Tier-3 FP64 I-Matrix + DoRA Q4_1 (17.13 GiB, F32 lm_head, native Split-Q4S sm_61 kernels). Factory 580 LTS (Quadro/Tesla) or nvdriver.",
+  "driver_note": "Kraken Wave 2 Tier-3 FP64 I-Matrix + DoRA PF-Q4_1 (14.98 GiB repaired v2 with Q8_0 lm_head + VHead6p2; gracefully falls back to dense F32 on legacy 17.13 GiB build). Factory 580 LTS (Quadro/Tesla) or nvdriver.",
   "dspark_w1_vram": "auto",
   "dspark_graphs": true,
-  "vhead_6p2": false,
+  "vhead_6p2": true,
   "dspark_fasthead": 0
 }

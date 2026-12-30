@@ -21,6 +21,7 @@ usage() {
 Usage: serve/inkling_ctl.sh [--host HOST] [--port PORT] <--switch PROFILE | --apply-custom FILE | --stop | --status | --list>
 
 Hardware Presets (GP102 & GP104 Pure Pascal sm_61):
+  2xp6000-pf-opt    2x Quadro P6000 / P40 (48 GB) · Kraken Wave 2 Loop-Aware PF-Optimum + DSpark (262K)
   2xp6000-pf-q4_1   2x Quadro P6000 / P40 (48 GB) · Kraken Wave 2 PF-Q4_1 + DSpark (262K)
   2xp6000-pf-q8_0   2x Quadro P6000 / P40 (48 GB) · Kraken Wave 2 PF-Q8_0 + DSpark (131K)
   2xp6000-q8_0      2x Quadro P6000 / P40 (48 GB) · Pure Q8_0 + DSpark (131K)
@@ -38,6 +39,7 @@ EOF
 
 profile_to_config() {
     case "$1" in
+        2xp6000-pf-opt)   echo "serve/2xp6000-pf-opt.json" ;;
         2xp6000-pf-q4_1)  echo "serve/2xp6000-pf-q4_1.json" ;;
         2xp6000-pf-q8_0)  echo "serve/2xp6000-pf-q8_0.json" ;;
         2xp6000-q8_0)     echo "serve/2xp6000-q8_0.json" ;;

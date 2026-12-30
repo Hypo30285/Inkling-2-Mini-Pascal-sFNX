@@ -42,9 +42,9 @@
     "penalty_last_n": 4096,
     "seed": 0
   },
-  "driver_note": "MANDATORY: Multi-GPU GTX 1080 Ti / Titan Xp MUST use nvdriver (https://github.com/nvdriver/nvdriver or nvdriver-windows) for direct BAR1 P2P. Kraken Wave 2 PF-Q4_1 (17.13 GiB) fits ~9.3 GiB/card with KV8 + ExpertCache reserve.",
+  "driver_note": "MANDATORY: Multi-GPU GTX 1080 Ti / Titan Xp MUST use nvdriver (https://github.com/nvdriver/nvdriver or nvdriver-windows) for direct BAR1 P2P. Repaired Kraken Wave 2 PF-Q4_1 (14.98 GiB, Q8_0 lm_head + VHead6p2) fits ~7.5 GiB/card with ample KV8 headroom.",
   "dspark_w1_vram": "auto",
   "dspark_graphs": true,
-  "vhead_6p2": false,
+  "vhead_6p2": true,
   "dspark_fasthead": 0
 }

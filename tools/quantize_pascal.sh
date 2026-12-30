@@ -2,27 +2,41 @@
 # ==============================================================================
 # tools/quantize_pascal.sh — Pure-Pascal (GP104/GP102 sm_61) GGUF Builder
 # ==============================================================================
-# Builds custom Pascal-clean GGUFs for Inkling-2-Mini (inkling2_loop) from the
-# local Q8_0 master on the 8 TB HDD, audits ALL 704/704 tensors for strict
-# Pascal sm_61 compatibility (F32, Q8_0, Q6_K, Q4_K, Q4_0, Q4_1 ONLY — ZERO
-# BF16/F16/IQ*/Q3_K/Q5_K), updates SHA256SUMS, and stages verified hot copies
-# onto NVMe via z420-stage-model.sh without removing the 8 TB HDD masters.
+# Builds custom Pascal-clean GGUFs for Inkling-2-Mini (inkling2_loop) from a
+# local Q8_0 master (either Kraken Wave 2 inkling-2-mini-PF-Q8_0.gguf or base
+# Inkling-2-Mini-Q8_0.gguf), audits ALL 704/704 tensors for strict Pascal sm_61
+# compatibility (F32, Q8_0, Q6_K, Q4_K, Q4_0, Q4_1 ONLY — ZERO BF16/F16/IQ*/
+# Q3_K/Q5_K), verifies Q8_0 output.weight so VHead6p2 is active, updates
+# SHA256SUMS, and optionally stages verified hot copies onto NVMe via
+# STAGE_SCRIPT without removing the master copy.
 #
-# Targets built (from Inkling-2-Mini-Q8_0.gguf, 704 tensors):
-#   1) Inkling-2-Mini-Pascal-GP104-Q4_1.gguf (~14.98 GiB)
+# Targets built:
+#   Kraken Wave 2 Pascal-Fixed builds (from inkling-2-mini-PF-Q8_0.gguf):
+#   1) pf-opt  -> inkling-2-mini-PF-P6000-Optimum.gguf (~18.61 GiB, loop-aware)
+#        - 3x looped core blk.6..17 (75% of virtual depth):
+#            ffn_gate_up_exps (12): Q6_K
+#            ffn_down_exps    (12): Q8_0
+#        - 1x edge layers blk.0..5, 18..23:
+#            ffn_gate_up_exps (12): Q4_K  (ne[0]=2304, 9 x 256)
+#            ffn_down_exps    (12): Q4_1  (ne[0]=1152, 36 x 32, scale+min)
+#        - dense/attn/embd/output (178): Q8_0 (VHead6p2 lossless 6+2 enabled)
+#        - norms/routers/convs/loop_ctrls (478): F32
+#   2) pf-q4_1 -> inkling-2-mini-PF-Q4_1.gguf (~14.98 GiB, repaired v2)
+#        - Fixes legacy 17.13 GiB F32 lm_head -> Q8_0 (-2.15 GiB, enables VHead6p2)
 #        - ffn_gate_up_exps (24): Q4_K  (ne[0]=2304, 9 x 256)
 #        - ffn_down_exps    (24): Q4_1  (ne[0]=1152, 36 x 32, scale+min)
 #        - dense/attn/embd/output (178): Q8_0
 #        - norms/routers/convs/loop_ctrls (478): F32
-#   2) Inkling-2-Mini-Pascal-GP104-Q4_0.gguf (~14.51 GiB)
-#        - ffn_gate_up_exps (24): Q4_K  (ne[0]=2304, 9 x 256)
-#        - ffn_down_exps    (24): Q4_0  (ne[0]=1152, 36 x 32, scale-only)
-#        - dense/attn/embd/output (178): Q8_0
-#        - norms/routers/convs/loop_ctrls (478): F32
+#
+#   Base GP104 builds (from Inkling-2-Mini-Q8_0.gguf):
+#   3) q4_1    -> Inkling-2-Mini-Pascal-GP104-Q4_1.gguf (~14.98 GiB)
+#   4) q4_0    -> Inkling-2-Mini-Pascal-GP104-Q4_0.gguf (~14.51 GiB)
 # ==============================================================================
 set -euo pipefail
 
+MASTER_GGUF_OVERRIDE="${MASTER_GGUF:-}"
 MASTER_GGUF="${MASTER_GGUF:-models/Inkling-2-Mini/Inkling-2-Mini-Q8_0.gguf}"
+PF_MASTER_GGUF="${PF_MASTER_GGUF:-models/Inkling-2-Mini/inkling-2-mini-PF-Q8_0.gguf}"
 OUT_DIR="${OUT_DIR:-models/Inkling-2-Mini}"
 NVME_DIR="${NVME_DIR:-}"
 LLAMA_QUANTIZE="${LLAMA_QUANTIZE:-llama-quantize}"
@@ -52,15 +66,22 @@ Usage: tools/quantize_pascal.sh [OPTIONS]
 
 Options:
   -t, --threads <N>       Quantization worker threads (default: 12)
-  --only <q4_1|q4_0|all>  Build a single variant or both (default: all)
+  -m, --master <PATH>     Override master Q8_0 GGUF path for selected targets
+  --only <TARGET>         One of:
+                            pf-opt   : Kraken Wave 2 Loop-Aware PF-P6000-Optimum (~18.61 GiB)
+                            pf-q4_1  : Kraken Wave 2 Repaired PF-Q4_1 (~14.98 GiB, Q8_0 lm_head)
+                            pf-all   : Build both pf-opt and pf-q4_1
+                            q4_1     : Base GP104-Q4_1 (~14.98 GiB)
+                            q4_0     : Base GP104-Q4_0 (~14.51 GiB)
+                            all      : Build both q4_1 and q4_0 (default)
   --dry-run               Run llama-quantize --dry-run without writing GGUFs
-  --skip-stage            Build & audit on 8 TB HDD master only (skip NVMe staging)
+  --skip-stage            Build & audit in OUT_DIR only (skip NVMe staging)
   --audit-only            Audit existing GGUFs without re-quantizing or staging
   --force                 Rebuild target GGUFs even if they already exist
   -h, --help              Show this help message
 
 Environment overrides:
-  MASTER_GGUF, OUT_DIR, NVME_DIR, LLAMA_QUANTIZE, STAGE_SCRIPT, THREADS
+  MASTER_GGUF, PF_MASTER_GGUF, OUT_DIR, NVME_DIR, LLAMA_QUANTIZE, STAGE_SCRIPT, THREADS
 EOF
 }
 
@@ -71,8 +92,15 @@ while [[ $# -gt 0 ]]; do
             THREADS="$2"
             shift 2
             ;;
+        -m|--master)
+            [[ $# -ge 2 ]] || { echo "Error: $1 requires a file path" >&2; exit 2; }
+            MASTER_GGUF_OVERRIDE="$2"
+            MASTER_GGUF="$2"
+            PF_MASTER_GGUF="$2"
+            shift 2
+            ;;
         --only)
-            [[ $# -ge 2 ]] || { echo "Error: --only requires q4_1, q4_0, or all" >&2; exit 2; }
+            [[ $# -ge 2 ]] || { echo "Error: --only requires pf-opt, pf-q4_1, pf-all, q4_1, q4_0, or all" >&2; exit 2; }
             ONLY="$2"
             shift 2
             ;;
@@ -105,9 +133,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$ONLY" in
-    all|q4_1|q4_0) ;;
+    all|q4_1|q4_0|pf-all|pf-q4_1|pf-opt) ;;
     *)
-        echo "Error: --only must be one of: all, q4_1, q4_0 (got '$ONLY')" >&2
+        echo "Error: --only must be one of: pf-opt, pf-q4_1, pf-all, q4_1, q4_0, all (got '$ONLY')" >&2
         exit 2
         ;;
 esac
@@ -119,9 +147,9 @@ fi
 
 audit_gguf() {
     local gguf_path="$1"
-    local expected_down="$2" # Q4_1 or Q4_0
+    local recipe="$2" # uniform_Q4_1 | uniform_Q4_0 | loop_opt
 
-    python3 - "$gguf_path" "$expected_down" <<'PYEOF'
+    python3 - "$gguf_path" "$recipe" <<'PYEOF'
 import collections
 import os
 import re
@@ -129,7 +157,7 @@ import struct
 import sys
 
 path = sys.argv[1]
-expected_down = sys.argv[2]
+recipe = sys.argv[2]
 
 GGML_TYPES = {
     0: ("F32", 1, 4),
@@ -256,13 +284,10 @@ with open(path, "rb") as f:
     data_start = ((header_end + alignment - 1) // alignment) * alignment
 
     # Verify tensor data extents fit inside the file
-    max_end = data_start
     for name, tname, dims, offset, nbytes in tensors:
         end_pos = data_start + offset + nbytes
         if end_pos > fsize:
             violations.append(f"{name}: tensor extent {end_pos} > file size {fsize}")
-        if end_pos > max_end:
-            max_end = end_pos
 
     # Verify architecture & Inkling-2-Mini exact tensor contract
     if arch != "inkling2_loop":
@@ -272,18 +297,36 @@ with open(path, "rb") as f:
 
     gu_count = 0
     dn_count = 0
+    loop_core_layers = set(range(6, 18))
     for name, tname, dims, offset, nbytes in tensors:
-        if re.fullmatch(r"blk\.\d+\.ffn_gate_up_exps\.weight", name):
+        m_gu = re.fullmatch(r"blk\.(\d+)\.ffn_gate_up_exps\.weight", name)
+        m_dn = re.fullmatch(r"blk\.(\d+)\.ffn_down_exps\.weight", name)
+        if m_gu:
             gu_count += 1
-            if tname != "Q4_K":
-                violations.append(f"{name}: got {tname}, expected Q4_K")
-        elif re.fullmatch(r"blk\.\d+\.ffn_down_exps\.weight", name):
+            layer = int(m_gu.group(1))
+            if recipe == "loop_opt":
+                exp = "Q6_K" if layer in loop_core_layers else "Q4_K"
+            else:
+                exp = "Q4_K"
+            if tname != exp:
+                violations.append(f"{name}: got {tname}, expected {exp}")
+        elif m_dn:
             dn_count += 1
-            if tname != expected_down:
-                violations.append(f"{name}: got {tname}, expected {expected_down}")
+            layer = int(m_dn.group(1))
+            if recipe == "loop_opt":
+                exp = "Q8_0" if layer in loop_core_layers else "Q4_1"
+            elif recipe == "uniform_Q4_1":
+                exp = "Q4_1"
+            elif recipe == "uniform_Q4_0":
+                exp = "Q4_0"
+            else:
+                violations.append(f"unknown audit recipe {recipe!r}")
+                continue
+            if tname != exp:
+                violations.append(f"{name}: got {tname}, expected {exp}")
         elif name in ("token_embd.weight", "output.weight"):
             if tname != "Q8_0":
-                violations.append(f"{name}: got {tname}, expected Q8_0")
+                violations.append(f"{name}: got {tname}, expected Q8_0 (required for VHead6p2)")
         elif ".ffn_gate_inp." in name or ".exp_probs_b." in name or "_norm." in name or "norm.weight" in name:
             if tname != "F32":
                 violations.append(f"{name}: got {tname}, expected F32")
@@ -296,7 +339,7 @@ with open(path, "rb") as f:
 gib = fsize / (1024 ** 3)
 mib = fsize / (1024 ** 2)
 summary = ", ".join(f"{k}={v}" for k, v in sorted(type_counts.items()))
-print(f"  [AUDIT] {os.path.basename(path)}")
+print(f"  [AUDIT] {os.path.basename(path)} (recipe={recipe})")
 print(f"          arch={arch} ver=v{ver} tensors={n_tensors}/704 size={gib:.2f} GiB ({mib:.2f} MiB / {fsize} B)")
 print(f"          types: {summary}")
 
@@ -306,7 +349,7 @@ if violations:
         print(f"          - {v}", file=sys.stderr)
     sys.exit(1)
 
-print("  [AUDIT] PASS: 704/704 tensors verified Pascal-clean (ZERO BF16/F16/IQ*/Q3_K/Q5_K)")
+print("  [AUDIT] PASS: 704/704 tensors verified Pascal-clean (ZERO BF16/F16/IQ*/Q3_K/Q5_K, VHead6p2 Q8_0 lm_head OK)")
 PYEOF
 }
 
@@ -327,32 +370,55 @@ update_sha256sums() {
     mv -f "$tmp_sums" "$sums_file"
 }
 
-build_variant() {
-    local variant="$1"       # q4_1 or q4_0
-    local down_upper="$2"    # Q4_1 or Q4_0
-    local filename="Inkling-2-Mini-Pascal-GP104-${down_upper}.gguf"
+resolve_master() {
+    local is_pf="$1"
+    if [[ -n "$MASTER_GGUF_OVERRIDE" ]]; then
+        printf '%s\n' "$MASTER_GGUF_OVERRIDE"
+    elif [[ "$is_pf" == "1" ]]; then
+        printf '%s\n' "$PF_MASTER_GGUF"
+    else
+        printf '%s\n' "$MASTER_GGUF"
+    fi
+}
+
+build_target() {
+    local target_id="$1"      # pf-opt | pf-q4_1 | q4_1 | q4_0
+    local filename="$2"
+    local recipe="$3"         # loop_opt | uniform_Q4_1 | uniform_Q4_0
+    local master_path="$4"
+    local recipe_desc="$5"
+    shift 5
+    local qargs=("$@")
+
     local out_path="${OUT_DIR}/${filename}"
     local tmp_path="${OUT_DIR}/.${filename%.gguf}.tmp.$$.gguf"
 
     echo "=============================================================================="
-    echo "  Target   : ${filename}"
-    echo "  Master   : ${MASTER_GGUF}"
-    echo "  HDD Out  : ${out_path}"
-    echo "  NVMe Dir : ${NVME_DIR}"
-    echo "  Recipe   : base=Q8_0, ffn_gate_up_exps=q4_k, ffn_down_exps=${variant}, norms/routers/loop=f32"
+    echo "  Target   : ${filename} (${target_id})"
+    echo "  Master   : ${master_path}"
+    echo "  Out Path : ${out_path}"
+    echo "  NVMe Dir : ${NVME_DIR:-<none>}"
+    echo "  Recipe   : ${recipe_desc}"
     echo "  Threads  : ${THREADS}"
     echo "=============================================================================="
 
-    if [[ "$DRY_RUN" == "1" ]]; then
-        CUDA_VISIBLE_DEVICES="" "$LLAMA_QUANTIZE" --allow-requantize --dry-run \
-            --tensor-type ffn_gate_up_exps=q4_k \
-            --tensor-type "ffn_down_exps=${variant}" \
-            "$MASTER_GGUF" Q8_0 "$THREADS" 2>&1 | tail -n 10
+    if [[ "$AUDIT_ONLY" == "1" ]]; then
+        audit_gguf "$out_path" "$recipe"
         return 0
     fi
 
-    if [[ "$AUDIT_ONLY" == "1" ]]; then
-        audit_gguf "$out_path" "$down_upper"
+    if [[ ! -f "$master_path" ]]; then
+        echo "Error: master GGUF not found: ${master_path}" >&2
+        exit 1
+    fi
+    if ! command -v "$LLAMA_QUANTIZE" >/dev/null 2>&1 && [[ ! -x "$LLAMA_QUANTIZE" ]]; then
+        echo "Error: llama-quantize binary not executable: ${LLAMA_QUANTIZE}" >&2
+        exit 1
+    fi
+
+    if [[ "$DRY_RUN" == "1" ]]; then
+        CUDA_VISIBLE_DEVICES="" "$LLAMA_QUANTIZE" --allow-requantize --dry-run \
+            "${qargs[@]}" "$master_path" Q8_0 "$THREADS" 2>&1 | tail -n 14
         return 0
     fi
 
@@ -362,11 +428,11 @@ build_variant() {
     if [[ ! -f "$out_path" || "$FORCE" == "1" ]]; then
         do_build="1"
     else
-        echo "  [INFO] Existing HDD master found, auditing before deciding whether to reuse..."
-        if audit_gguf "$out_path" "$down_upper"; then
-            echo "  [INFO] Reusing valid HDD master (pass --force to rebuild): ${out_path}"
+        echo "  [INFO] Existing output found, auditing before deciding whether to reuse..."
+        if audit_gguf "$out_path" "$recipe"; then
+            echo "  [INFO] Reusing valid Pascal-clean GGUF (pass --force to rebuild): ${out_path}"
         else
-            echo "  [WARN] Existing file failed audit; rebuilding..."
+            echo "  [WARN] Existing file failed Pascal contract audit; rebuilding..."
             do_build="1"
         fi
     fi
@@ -374,14 +440,12 @@ build_variant() {
     if [[ "$do_build" == "1" ]]; then
         TMP_FILES+=("$tmp_path")
         rm -f "$tmp_path"
-        echo "  [1/4] Quantizing on 8 TB HDD master (CPU-only, threads=${THREADS})..."
+        echo "  [1/4] Quantizing (CPU-only CUDA_VISIBLE_DEVICES=\"\", threads=${THREADS})..."
         CUDA_VISIBLE_DEVICES="" "$LLAMA_QUANTIZE" --allow-requantize \
-            --tensor-type ffn_gate_up_exps=q4_k \
-            --tensor-type "ffn_down_exps=${variant}" \
-            "$MASTER_GGUF" "$tmp_path" Q8_0 "$THREADS"
+            "${qargs[@]}" "$master_path" "$tmp_path" Q8_0 "$THREADS"
 
-        echo "  [2/4] Auditing all 704/704 tensors..."
-        audit_gguf "$tmp_path" "$down_upper"
+        echo "  [2/4] Auditing all 704/704 tensors against Pascal sm_61 contract..."
+        audit_gguf "$tmp_path" "$recipe"
         mv -f "$tmp_path" "$out_path"
     fi
 
@@ -391,41 +455,64 @@ build_variant() {
     update_sha256sums "$OUT_DIR" "$filename" "$digest"
     echo "  [SHA256] ${digest}  ${filename}"
 
-    if [[ "$SKIP_STAGE" == "1" ]]; then
-        echo "  [4/4] NVMe staging skipped (--skip-stage). 8 TB HDD master preserved."
+    if [[ "$SKIP_STAGE" == "1" || -z "$NVME_DIR" ]]; then
+        echo "  [4/4] NVMe staging skipped (SKIP_STAGE=${SKIP_STAGE}, NVME_DIR='${NVME_DIR}'). Master preserved."
         return 0
     fi
 
-    if [[ ! -x "$STAGE_SCRIPT" ]]; then
-        echo "Error: stage script not executable: ${STAGE_SCRIPT}" >&2
+    if [[ -z "$STAGE_SCRIPT" || ! -x "$STAGE_SCRIPT" ]]; then
+        echo "Error: NVME_DIR is set but STAGE_SCRIPT is not executable: ${STAGE_SCRIPT:-<unset>}" >&2
         exit 1
     fi
     mkdir -p "$NVME_DIR"
-    echo "  [4/4] Staging verified copy to NVMe via z420-stage-model.sh (8 TB HDD master preserved)..."
+    echo "  [4/4] Staging verified copy to NVMe via STAGE_SCRIPT (master preserved)..."
     "$STAGE_SCRIPT" --verify-sha256 "$out_path" "${NVME_DIR}/"
     update_sha256sums "$NVME_DIR" "$filename" "$digest"
 
-    echo "  [VERIFY] Checking HDD master remains intact: $(stat -c '%s' "$out_path") bytes"
-    echo "  [VERIFY] Checking NVMe staged copy: $(stat -c '%s' "${NVME_DIR}/${filename}") bytes"
+    echo "  [VERIFY] Master intact : $(stat -c '%s' "$out_path") bytes"
+    echo "  [VERIFY] NVMe copy     : $(stat -c '%s' "${NVME_DIR}/${filename}") bytes"
 }
 
-if [[ "$AUDIT_ONLY" != "1" ]]; then
-    if [[ ! -f "$MASTER_GGUF" ]]; then
-        echo "Error: master GGUF not found: ${MASTER_GGUF}" >&2
-        exit 1
-    fi
-    if [[ ! -x "$LLAMA_QUANTIZE" ]]; then
-        echo "Error: llama-quantize binary not executable: ${LLAMA_QUANTIZE}" >&2
-        exit 1
-    fi
+if [[ "$ONLY" == "pf-all" || "$ONLY" == "pf-opt" ]]; then
+    build_target "pf-opt" \
+        "inkling-2-mini-PF-P6000-Optimum.gguf" \
+        "loop_opt" \
+        "$(resolve_master 1)" \
+        "base=Q8_0, 3x-looped blk.6..17 gate_up=Q6_K down=Q8_0, 1x-edge blk.0..5,18..23 gate_up=Q4_K down=Q4_1, output=Q8_0 (VHead6p2), norms/routers/loop=F32" \
+        --tensor-type 'blk\.(0|1|2|3|4|5|18|19|20|21|22|23)\.ffn_gate_up_exps=q4_k' \
+        --tensor-type 'blk\.(0|1|2|3|4|5|18|19|20|21|22|23)\.ffn_down_exps=q4_1' \
+        --tensor-type 'blk\.(6|7|8|9|1[0-7])\.ffn_gate_up_exps=q6_k' \
+        --tensor-type 'blk\.(6|7|8|9|1[0-7])\.ffn_down_exps=q8_0'
+fi
+
+if [[ "$ONLY" == "pf-all" || "$ONLY" == "pf-q4_1" ]]; then
+    build_target "pf-q4_1" \
+        "inkling-2-mini-PF-Q4_1.gguf" \
+        "uniform_Q4_1" \
+        "$(resolve_master 1)" \
+        "base=Q8_0, ffn_gate_up_exps=Q4_K, ffn_down_exps=Q4_1, output=Q8_0 (fixes legacy F32 lm_head, enables VHead6p2), norms/routers/loop=F32" \
+        --tensor-type ffn_gate_up_exps=q4_k \
+        --tensor-type ffn_down_exps=q4_1
 fi
 
 if [[ "$ONLY" == "all" || "$ONLY" == "q4_1" ]]; then
-    build_variant "q4_1" "Q4_1"
+    build_target "q4_1" \
+        "Inkling-2-Mini-Pascal-GP104-Q4_1.gguf" \
+        "uniform_Q4_1" \
+        "$(resolve_master 0)" \
+        "base=Q8_0, ffn_gate_up_exps=Q4_K, ffn_down_exps=Q4_1, output=Q8_0 (VHead6p2), norms/routers/loop=F32" \
+        --tensor-type ffn_gate_up_exps=q4_k \
+        --tensor-type ffn_down_exps=q4_1
 fi
 
 if [[ "$ONLY" == "all" || "$ONLY" == "q4_0" ]]; then
-    build_variant "q4_0" "Q4_0"
+    build_target "q4_0" \
+        "Inkling-2-Mini-Pascal-GP104-Q4_0.gguf" \
+        "uniform_Q4_0" \
+        "$(resolve_master 0)" \
+        "base=Q8_0, ffn_gate_up_exps=Q4_K, ffn_down_exps=Q4_0, output=Q8_0 (VHead6p2), norms/routers/loop=F32" \
+        --tensor-type ffn_gate_up_exps=q4_k \
+        --tensor-type ffn_down_exps=q4_0
 fi
 
 echo "=== quantize_pascal.sh completed cleanly ==="

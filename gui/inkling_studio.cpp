@@ -1082,6 +1082,7 @@ struct PresetOption {
 };
 
 static constexpr PresetOption kPresets[] = {
+    {"2xp6000-pf-opt",   "2x Quadro P6000/P40 (48G) · Kraken Wave 2 Loop-Aware PF-Optimum + DSpark (262K)"},
     {"2xp6000-pf-q4_1",  "2x Quadro P6000/P40 (48G) · Kraken Wave 2 PF-Q4_1 + DSpark (262K)"},
     {"2xp6000-pf-q8_0",  "2x Quadro P6000/P40 (48G) · Kraken Wave 2 PF-Q8_0 + DSpark (131K)"},
     {"2xp6000-opt",      "2x Quadro P6000/P40 (48G) · P6000-Optimum + DSpark (262K)"},
@@ -3042,7 +3043,8 @@ static gboolean on_telemetry_tick(gpointer) {
                 g_app.mode_synced = true;
                 std::string low = to_lower_ascii(ready_model);
                 const char* pid_match = nullptr;
-                if (low.find("pf-q4_1") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-pf-q4_1";
+                if (low.find("pf-opt") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-pf-opt";
+                else if (low.find("pf-q4_1") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-pf-q4_1";
                 else if (low.find("pf-q8_0") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-pf-q8_0";
                 else if (low.find("pf-q4_1") != std::string::npos && low.find("1080ti") != std::string::npos) pid_match = "2x1080ti-pf-q4_1";
                 else if (low.find("q4_1") != std::string::npos && low.find("2xp6000") != std::string::npos) pid_match = "2xp6000-q4_1";
@@ -3136,8 +3138,9 @@ static GtkWidget* build_advanced_settings_tab() {
     gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "25.91", "Inkling-2-Mini PF-Q8_0 / Q8_0 (25.91 GiB)");
     gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "21.88", "Inkling-2-Mini-Q6_K (21.88 GiB)");
     gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "19.62", "Inkling-2-Mini-P6000-Optimum (19.62 GiB)");
-    gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "17.13", "Inkling-2-Mini PF-Q4_1 Kraken Wave 2 (17.13 GiB)");
-    gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "14.98", "Inkling-2-Mini-Pascal-GP104-Q4_1 (14.98 GiB)");
+    gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "18.61", "Inkling-2-Mini PF-P6000-Optimum Loop-Aware (18.61 GiB)");
+    gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "14.98", "Inkling-2-Mini PF-Q4_1 v2 / GP104-Q4_1 (14.98 GiB)");
+    gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "17.13", "Inkling-2-Mini PF-Q4_1 Legacy F32-head (17.13 GiB)");
     gtk_combo_box_text_append(reinterpret_cast<GtkComboBoxText*>(w.model_size_combo), "14.51", "Inkling-2-Mini-Pascal-GP104-Q4_0 (14.51 GiB)");
     gtk_combo_box_set_active_id(reinterpret_cast<GtkComboBox*>(w.model_size_combo), "19.62");
     g_signal_connect_data(w.model_size_combo, "changed", reinterpret_cast<void*>(update_vram_fit_ui), nullptr, nullptr, 0);
@@ -3432,9 +3435,9 @@ static int run_self_test(bool live) {
               sr.tool_calls.size() == 1 && sr.tool_calls[0].first == "get_gpu_temp");
     }
     {
-        check("Inkling-2 7-level effort_map & 12-preset GP104/GP102 table",
+        check("Inkling-2 7-level effort_map & 13-preset GP104/GP102 table",
               kNumEfforts == 7 && std::strcmp(kEfforts[0].key, "none") == 0 &&
-              std::strcmp(kEfforts[6].key, "max") == 0 && kNumPresets == 12);
+              std::strcmp(kEfforts[6].key, "max") == 0 && kNumPresets == 13);
     }
     {
         AdvancedSettings p6000;
