@@ -107,17 +107,19 @@ Stage 0 `INK_PHASE_TRACE=1` profiling established that `Inkling-2-Mini`'s `48` v
 | `bin/ink_run` | `INK_NCARD=2` CLI | `sm_61` only, `dp4a=14,412`, `0` banned host ISA | `c82c3df4ff81978a853d890682d37f7b35d78d722f5e59dee088ad6cbbeaa2cd` |
 | `bin/inkling-studio` | Native Linux GTK3 GUI (High-Contrast WCAG AAA, 13 presets) | `0` Electron/Node, `0` banned host ISA | `070aac30bd6cd695ce1195d78c61b6f0e5bc56a6a7fb32a22054cb8749e8f771` |
 
-### Published Hugging Face Pascal `sm_61` GGUFs (`Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF`)
+### Published & Staged Pascal `sm_61` GGUFs (`Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF`)
 
-| File | Size | SHA-256 |
-| :--- | :---: | :--- |
-| `inkling-2-mini-PF-Q4_1.gguf` *(Kraken Wave 2 Tier-3)* | `17.13 GiB` | `00f11686c39bc15cd0db599bae86a26e534ee32596c85b45ad9fe265ea9e0283` |
-| `inkling-2-mini-PF-Q8_0.gguf` *(Kraken Wave 2 Tier-3)* | `25.91 GiB` | `a964797cbcb3b719c0834977c8dccff3a8b4046d30f8da9b092b1069d250bd1b` |
-| `Inkling-2-Mini-Pascal-GP104-Q4_1.gguf` | `14.98 GiB` | `a63d075af562e3926b68d5ca2c30bcc30046204a3c8149a8dbbb16051a791b06` |
-| `Inkling-2-Mini-Pascal-GP104-Q4_0.gguf` | `14.52 GiB` | `d7dbd977094af031b8c1610146901d095efd9292ee1c21cf9623c2fc4d1fd37e` |
-| `Inkling-2-Mini-P6000-Optimum.gguf` | `19.62 GiB` | `7179f7f05bf0e1cc9eb4e4afef254937ac91aa3e77ada796dd15bbd8c825f326` |
-| `Inkling-2-Mini-Q8_0.gguf` | `25.91 GiB` | `d57542f8aea5d7639beba5fc4ae7f584754916f63ac5d5a69328c27f652f45da` |
-| `dspark-Inkling-2-Mini-Z420-Q8_0.gguf` | `386 MiB` | `88967b6b7cc558117d786204b95b712137eca6b77c0835cc18752b4b2cc0e236` |
+| File | Size | SHA-256 | Status |
+| :--- | :---: | :--- | :--- |
+| `inkling-2-mini-PF-P6000-Optimum.gguf` *(Loop-Aware Kraken Wave 2)* | `18.61 GiB` | `a539e04ce39bb68cbc66c2ce3679b2b9394194479bb589e5edaeea869ea729ff` | Built, `704/704` audited, staged (pending live GPU gate & HF upload) |
+| `inkling-2-mini-PF-Q4_1.gguf` *(Repaired v2, `Q8_0 lm_head` + `VHead6p2`)* | `14.99 GiB` | `49c794fc40a8e22195e5d81aea91eb100e8a643e465e706db3e45b6468d05707` | Built, `704/704` audited, staged (replaces v1 on HF after GPU gate) |
+| `inkling-2-mini-PF-Q4_1.gguf` *(Legacy v1 on HF, `F32 lm_head`)* | `17.13 GiB` | `00f11686c39bc15cd0db599bae86a26e534ee32596c85b45ad9fe265ea9e0283` | Live on HF (being superseded by `14.99 GiB` v2) |
+| `inkling-2-mini-PF-Q8_0.gguf` *(Kraken Wave 2 Tier-3)* | `25.91 GiB` | `a964797cbcb3b719c0834977c8dccff3a8b4046d30f8da9b092b1069d250bd1b` | Live on HF & NVMe-staged |
+| `Inkling-2-Mini-Pascal-GP104-Q4_1.gguf` | `14.98 GiB` | `a63d075af562e3926b68d5ca2c30bcc30046204a3c8149a8dbbb16051a791b06` | Live on HF & verified |
+| `Inkling-2-Mini-Pascal-GP104-Q4_0.gguf` | `14.52 GiB` | `d7dbd977094af031b8c1610146901d095efd9292ee1c21cf9623c2fc4d1fd37e` | Live on HF & verified |
+| `Inkling-2-Mini-P6000-Optimum.gguf` | `19.62 GiB` | `7179f7f05bf0e1cc9eb4e4afef254937ac91aa3e77ada796dd15bbd8c825f326` | Live on HF & verified |
+| `Inkling-2-Mini-Q8_0.gguf` | `25.91 GiB` | `d57542f8aea5d7639beba5fc4ae7f584754916f63ac5d5a69328c27f652f45da` | Live on HF & verified |
+| `dspark-Inkling-2-Mini-Z420-Q8_0.gguf` | `386 MiB` | `88967b6b7cc558117d786204b95b712137eca6b77c0835cc18752b4b2cc0e236` | Live on HF & verified |
 
 ---
 
