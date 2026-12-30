@@ -61,6 +61,7 @@ try:
         InklingTokenizer,
         resolve_reasoning_effort,
     )
+    from front.skills import SKILL_REGISTRY, execute_skill, get_openai_tool_schemas
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from front.tokenizer_inkling import (
@@ -69,6 +70,7 @@ except ImportError:
         InklingTokenizer,
         resolve_reasoning_effort,
     )
+    from front.skills import SKILL_REGISTRY, execute_skill, get_openai_tool_schemas
 
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1111,6 +1113,10 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"config": safe_cfg, "model": self.state.model_id, "port": self.state.port})
             return
 
+        if path == "/api/skills":
+            self._send_json(200, {"skills": SKILL_REGISTRY, "openai_tools": get_openai_tool_schemas()})
+            return
+
         self._send_json(404, {"error": {"message": f"Not found: {path}", "type": "not_found"}})
 
     def do_POST(self) -> None:
@@ -1127,6 +1133,18 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
             if not self._check_auth():
                 return
             self._handle_mode_switch()
+            return
+
+        if path == "/api/skills/exec":
+            if not self._check_auth():
+                return
+            body = self._read_json_body()
+            if body is None:
+                self._send_json(400, {"error": {"message": "Invalid JSON body"}})
+                return
+            name = str(body.get("name") or "").strip()
+            res = execute_skill(name, body.get("arguments") or {})
+            self._send_json(200 if res.get("ok") else 400, res)
             return
 
         self._send_json(404, {"error": {"message": f"Not found: {path}", "type": "not_found"}})
@@ -1219,10 +1237,47 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(400, {"error": {"message": str(exc), "type": "invalid_request_error"}})
             return
 
-        tools = body.get("tools")
-        initial_parser_mode = "text" if (eff_num == 0.0 and not tools) else "header"
+        tools = list(body.get("tools") or [])
+        if body.get("use_builtin_skills"):
+            existing = {
+                str((t.get("function") or {}).get("name") or t.get("name") or "")
+                for t in tools
+                if isinstance(t, dict)
+            }
+            for sk_tool in get_openai_tool_schemas():
+                if sk_tool["function"]["name"] not in existing:
+                    tools.append(sk_tool)
+
+        # OpenAI tool_choice support: "none" | "auto" | "required" | {"type":"function","function":{"name":...}}
+        tool_choice = body.get("tool_choice")
+        eff_messages = [dict(m) for m in messages if isinstance(m, dict)]
+        if tool_choice == "none":
+            tools = []
+        elif isinstance(tool_choice, dict) and tools:
+            want_name = str((tool_choice.get("function") or {}).get("name") or tool_choice.get("name") or "").strip()
+            if want_name:
+                filtered = [
+                    t for t in tools
+                    if isinstance(t, dict) and str((t.get("function") or {}).get("name") or t.get("name") or "") == want_name
+                ]
+                if filtered:
+                    tools = filtered
+                    hint = f"You MUST invoke the tool '{want_name}' to answer this request."
+                    if eff_messages and eff_messages[0].get("role") == "system":
+                        eff_messages[0]["content"] = str(eff_messages[0].get("content") or "") + "\n" + hint
+                    else:
+                        eff_messages.insert(0, {"role": "system", "content": hint})
+        elif tool_choice == "required" and tools:
+            hint = "You MUST invoke at least one of the declared tools to answer this request."
+            if eff_messages and eff_messages[0].get("role") == "system":
+                eff_messages[0]["content"] = str(eff_messages[0].get("content") or "") + "\n" + hint
+            else:
+                eff_messages.insert(0, {"role": "system", "content": hint})
+
+        tools_arg = tools if tools else None
+        initial_parser_mode = "text" if (eff_num == 0.0 and not tools_arg) else "header"
         try:
-            prompt_tokens = st.tokenizer.encode_chat(messages, reasoning_effort=effort, tools=tools)
+            prompt_tokens = st.tokenizer.encode_chat(eff_messages, reasoning_effort=effort, tools=tools_arg)
         except Exception as exc:
             self._send_json(400, {"error": {"message": f"Chat template error: {exc}", "type": "invalid_request_error"}})
             return
@@ -1811,6 +1866,52 @@ def run_self_test(gguf_path: Optional[str] = None) -> int:
                 and qstats["queue_depth"] == 0
                 and qstats["total_queued"] >= 1,
                 f"r0={conc_results[0]}, r1={conc_results[1]}, qstats={qstats}",
+            )
+
+        # Test /api/skills & /api/skills/exec + parallel tool_calls + tool_choice
+        with opener.open(f"{base}/api/skills", timeout=3) as r:
+            sk_info = json.loads(r.read().decode())
+        check("GET /api/skills (4 read-only built-in skills)", len(sk_info.get("skills", [])) == 4)
+
+        sk_req = urllib.request.Request(
+            f"{base}/api/skills/exec",
+            data=json.dumps({"name": "python_ast_check", "arguments": {"code": "x = 1 + 2"}}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with opener.open(sk_req, timeout=3) as r:
+            sk_res = json.loads(r.read().decode())
+        check("POST /api/skills/exec (python_ast_check)", sk_res.get("ok") is True and sk_res.get("valid") is True)
+
+        if tok is not None:
+            tool_seq = tok.encode(
+                '<|message_model|>get_gpu_telemetry<|content_invoke_tool_json|>{"name":"get_gpu_telemetry","args":{"gpu":0}}<|end_message|>'
+                '<|message_model|>get_gpu_telemetry<|content_invoke_tool_json|>{"name":"get_gpu_telemetry","args":{"gpu":1}}<|end_message|>'
+                "<|content_model_end_sampling|>",
+                parse_special=True,
+            )
+            tc_req = urllib.request.Request(
+                f"{base}/v1/chat/completions",
+                data=json.dumps({
+                    "model": "inkling-2-mini-pascal-mock",
+                    "stream": False,
+                    "use_builtin_skills": True,
+                    "tool_choice": {"type": "function", "function": {"name": "get_gpu_telemetry"}},
+                    "messages": [{"role": "user", "content": "Read both GPUs"}],
+                    "_mock_tokens": tool_seq,
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with opener.open(tc_req, timeout=5) as r:
+                tc_resp = json.loads(r.read().decode())
+            ch0 = (tc_resp.get("choices") or [{}])[0]
+            tcs = (ch0.get("message") or {}).get("tool_calls") or []
+            check(
+                "POST /v1/chat/completions parallel tool_calls + tool_choice + use_builtin_skills",
+                ch0.get("finish_reason") == "tool_calls" and len(tcs) == 2
+                and tcs[0]["function"]["name"] == "get_gpu_telemetry",
+                f"finish={ch0.get('finish_reason')}, n_tools={len(tcs)}",
             )
 
         # VRAM Fit calculator sanity across GP102 & GP104

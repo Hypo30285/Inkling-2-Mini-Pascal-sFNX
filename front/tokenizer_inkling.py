@@ -704,15 +704,39 @@ class InklingStreamParser:
         return events
 
     def _parse_tool_payload(self, raw: str, fallback_name: str) -> Optional[InklingParseEvent]:
-        try:
-            obj = json.loads(raw)
-        except json.JSONDecodeError:
-            return InklingParseEvent("content", raw)
+        cleaned = raw.strip()
+        # Strip accidental markdown JSON code fences
+        if cleaned.startswith("```"):
+            cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", cleaned)
+            cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+        obj = None
+        for candidate in (
+            cleaned,
+            re.sub(r",\s*([}\]])", r"\1", cleaned),
+        ):
+            try:
+                obj = json.loads(candidate)
+                break
+            except json.JSONDecodeError:
+                pass
+        if obj is None:
+            # Extract outermost JSON object if wrapped by stray prose
+            m = re.search(r"\{[\s\S]*\}", cleaned)
+            if m:
+                try:
+                    obj = json.loads(re.sub(r",\s*([}\]])", r"\1", m.group(0)))
+                except json.JSONDecodeError:
+                    obj = None
         if isinstance(obj, dict):
             name = str(obj.get("name") or fallback_name or "tool")
             args = obj.get("args")
             if args is None:
                 args = obj.get("arguments", {})
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    args = {"raw": args}
             if not isinstance(args, dict):
                 args = {"value": args}
             self.tool_calls.append({"name": name, "arguments": args})
@@ -1123,6 +1147,24 @@ def run_self_test(gguf_path: str) -> int:
         and got_tools == [("get_gpu_temp", {"gpu": 0})]
         and got_stop,
         f"think={''.join(got_think)!r}, text={''.join(got_text)!r}, tools={got_tools}",
+    )
+
+    # Verify parallel multi-tool calls + trailing-comma JSON recovery
+    par_text = (
+        '<|message_model|>get_gpu_temp<|content_invoke_tool_json|>{"name":"get_gpu_temp","args":{"gpu":0,}}<|end_message|>'
+        '<|message_model|>get_gpu_temp<|content_invoke_tool_json|>{"name":"get_gpu_temp","args":{"gpu":1}}<|end_message|>'
+        "<|content_model_end_sampling|>"
+    )
+    p2 = InklingStreamParser(tok)
+    par_tools = []
+    for tid in tok.encode(par_text, parse_special=True):
+        for ev in p2.feed_token(tid):
+            if ev.kind == "tool_call":
+                par_tools.append((ev.tool_name, ev.tool_args))
+    check(
+        "Parallel multi-tool calls + trailing-comma JSON recovery",
+        par_tools == [("get_gpu_temp", {"gpu": 0}), ("get_gpu_temp", {"gpu": 1})],
+        f"tools={par_tools}",
     )
 
     print(f"tokenizer_inkling self-test: {passed} passed, {failed} failed")
