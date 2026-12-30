@@ -35,6 +35,7 @@
 #include "../src/suffix_ngram.hpp"
 #define INK_DSPARK_KERNELS_IMPL
 #include "../src/dspark.hpp"
+#include "../src/engine.hpp"
 
 using namespace ink;
 
@@ -3732,6 +3733,90 @@ void test_suffix_ngram_and_adaptive_blk() {
            newest_ok && ndeg == 0 && max_prob_err < 0.005 && b_init == 8 && b_low == 5 && b_high == 8, det);
 }
 
+void test_prefix_cache_invariants() {
+    std::printf("\n--- [12] Multi-Turn KV + ShortConv + DSpark Prefix Cache Invariants ---\n");
+    // 12a. Exact SWA circular-ring safety boundaries
+    const bool swa_no_wrap = InklingEngine::is_prefix_rewind_swa_safe(500, 1024);
+    const bool swa_pad_ok  = InklingEngine::is_prefix_rewind_swa_safe(2000, 2007);   // overshoot 7 < INK_MAXT(16)
+    const bool swa_pad_max = InklingEngine::is_prefix_rewind_swa_safe(2000, 2015);   // overshoot 15 < 16
+    const bool swa_clobber = !InklingEngine::is_prefix_rewind_swa_safe(2000, 2016);  // overshoot 16 clobbers SWA!
+    const bool swa_far     = !InklingEngine::is_prefix_rewind_swa_safe(500, 1500);
+
+    // 12b. Strict prefix matching & DSpark sync gate
+    PrefixCheckpoint ckpt;
+    ckpt.tokens = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    ckpt.pos = 16;
+    ckpt.dspark_synced = true;
+    std::vector<int> p_ext = ckpt.tokens;
+    p_ext.push_back(99);
+    std::vector<int> p_bad = p_ext;
+    p_bad[7] = 777;
+    const int m_ok    = InklingEngine::match_prefix_checkpoint(ckpt, p_ext, 24, true);
+    const int m_eq    = InklingEngine::match_prefix_checkpoint(ckpt, ckpt.tokens, 24, true);  // must leave >=1 tok
+    const int m_diff  = InklingEngine::match_prefix_checkpoint(ckpt, p_bad, 24, true);
+    const int m_ds    = InklingEngine::match_prefix_checkpoint(ckpt, p_ext, 24, false);
+
+    // 12c. GPU ShortConv state snapshot/restore bit-exact parity across divergent Turn-2 suffixes
+    ck(cudaSetDevice(0), "pfx conv setdev");
+    cudaStream_t st = nullptr;
+    ck(cudaStreamCreate(&st), "pfx conv stream");
+    Rng rng(0xca5e2026ULL);
+    const int C = 256, T_pre = 10, T_turn1 = 6, T_turn2 = 5;
+    std::vector<float> h_w((size_t) C * 4), h_pre((size_t) T_pre * C);
+    std::vector<float> h_t1((size_t) T_turn1 * C), h_t2((size_t) T_turn2 * C);
+    for (float& v : h_w)   v = rng.uniform(-0.5f, 0.5f);
+    for (float& v : h_pre) v = rng.uniform(-1.0f, 1.0f);
+    for (float& v : h_t1)  v = rng.uniform(-1.0f, 1.0f);
+    for (float& v : h_t2)  v = rng.uniform(-1.0f, 1.0f);
+
+    float *d_w = nullptr, *d_pre = nullptr, *d_t1 = nullptr, *d_t2 = nullptr;
+    float *d_st = nullptr, *d_out_ref = nullptr, *d_out_res = nullptr;
+    ck(cudaMalloc(&d_w, h_w.size() * sizeof(float)), "pfx w");
+    ck(cudaMalloc(&d_pre, h_pre.size() * sizeof(float)), "pfx pre");
+    ck(cudaMalloc(&d_t1, h_t1.size() * sizeof(float)), "pfx t1");
+    ck(cudaMalloc(&d_t2, h_t2.size() * sizeof(float)), "pfx t2");
+    ck(cudaMalloc(&d_st, (size_t) C * 3 * sizeof(float)), "pfx st");
+    ck(cudaMalloc(&d_out_ref, (size_t) std::max(T_pre, T_turn1) * C * sizeof(float)), "pfx outref");
+    ck(cudaMalloc(&d_out_res, (size_t) T_turn2 * C * sizeof(float)), "pfx outres");
+    ck(cudaMemcpy(d_w, h_w.data(), h_w.size() * sizeof(float), cudaMemcpyHostToDevice), "pfx cw");
+    ck(cudaMemcpy(d_pre, h_pre.data(), h_pre.size() * sizeof(float), cudaMemcpyHostToDevice), "pfx cpre");
+    ck(cudaMemcpy(d_t1, h_t1.data(), h_t1.size() * sizeof(float), cudaMemcpyHostToDevice), "pfx ct1");
+    ck(cudaMemcpy(d_t2, h_t2.data(), h_t2.size() * sizeof(float), cudaMemcpyHostToDevice), "pfx ct2");
+
+    // Path A (from scratch): reset -> pre -> turn2
+    ck(cudaMemsetAsync(d_st, 0, (size_t) C * 3 * sizeof(float), st), "pfx z1");
+    short_conv(d_pre, d_w, nullptr, d_st, nullptr, d_out_ref, nullptr, T_pre, C, 1, false, false, st);
+    std::vector<float> snap_st((size_t) C * 3);
+    ck(cudaMemcpyAsync(snap_st.data(), d_st, snap_st.size() * sizeof(float), cudaMemcpyDeviceToHost, st), "pfx snap");
+    short_conv(d_t2, d_w, nullptr, d_st, nullptr, d_out_ref, nullptr, T_turn2, C, 1, false, false, st);
+    std::vector<float> got_ref((size_t) T_turn2 * C);
+    ck(cudaMemcpyAsync(got_ref.data(), d_out_ref, got_ref.size() * sizeof(float), cudaMemcpyDeviceToHost, st), "pfx d2h ref");
+
+    // Path B (divergent Turn 1 -> restore snapshot -> Turn 2 without re-running pre)
+    short_conv(d_t1, d_w, nullptr, d_st, nullptr, d_out_ref, nullptr, T_turn1, C, 1, false, false, st);
+    ck(cudaMemcpyAsync(d_st, snap_st.data(), snap_st.size() * sizeof(float), cudaMemcpyHostToDevice, st), "pfx restore");
+    short_conv(d_t2, d_w, nullptr, d_st, nullptr, d_out_res, nullptr, T_turn2, C, 1, false, false, st);
+    std::vector<float> got_res((size_t) T_turn2 * C);
+    ck(cudaMemcpyAsync(got_res.data(), d_out_res, got_res.size() * sizeof(float), cudaMemcpyDeviceToHost, st), "pfx d2h res");
+    ck(cudaStreamSynchronize(st), "pfx sync");
+
+    double max_conv_err = 0.0;
+    for (size_t i = 0; i < got_ref.size(); ++i) {
+        max_conv_err = std::max(max_conv_err, std::fabs((double) got_ref[i] - (double) got_res[i]));
+    }
+    cudaFree(d_w); cudaFree(d_pre); cudaFree(d_t1); cudaFree(d_t2);
+    cudaFree(d_st); cudaFree(d_out_ref); cudaFree(d_out_res);
+    ck(cudaStreamDestroy(st), "pfx destroy");
+
+    const bool all_ok = swa_no_wrap && swa_pad_ok && swa_pad_max && swa_clobber && swa_far &&
+                        m_ok == 16 && m_eq == 0 && m_diff == 0 && m_ds == 0 && max_conv_err == 0.0;
+    char det[160];
+    std::snprintf(det, sizeof det, "swa_guard=%d match=(%d,%d,%d,%d) conv_restore_err=%.2e",
+                  (swa_no_wrap && swa_pad_ok && swa_pad_max && swa_clobber && swa_far) ? 1 : 0,
+                  m_ok, m_eq, m_diff, m_ds, max_conv_err);
+    report("Prefix cache SWA wrap guard + ShortConv bit-exact restore", all_ok, det);
+}
+
 }  // namespace
 
 int main() {
@@ -3741,6 +3826,7 @@ int main() {
     test_coinflip_f64_tiebreaker();
     test_q4s_dense_and_moe_gu();
     test_suffix_ngram_and_adaptive_blk();
+    test_prefix_cache_invariants();
     test_ring_allreduce();
     test_core_kernels();
     test_attention();

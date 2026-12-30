@@ -227,6 +227,7 @@ InklingEngine::~InklingEngine() {
 
 void InklingEngine::reset() {
     pos_ = 0;
+    max_written_pos_ = 0;
     last_T_ = 0;
     uncommitted_ = false;
     last_skipped_head_ = false;
@@ -255,6 +256,7 @@ void InklingEngine::dspark_attach(const DSpark& ds) {
     }
     ds_ = &ds;
     ds_->init_state(ds_states_, opts_.max_ctx);
+    max_written_pos_ = 0;
     ds_trace_en_ = opts_.phase_trace || env_flag("INK_DS_TRACE", false);
     ds_trace_ = DSparkTrace{};
     // Invalidate existing CUDA graphs so they recapture with DSpark tap captures enabled
@@ -314,6 +316,109 @@ void InklingEngine::dspark_draft_dist(int pos0, int anchor_tok, int block_size,
                     out_drafts, out_q_dists, rng_state, stop_opt, ds_trace_en_ ? &ds_trace_ : nullptr);
     last_dspark_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - t0).count();
+}
+
+PrefixCheckpoint InklingEngine::save_prefix_checkpoint(const std::vector<int>& committed_tokens) const {
+    PrefixCheckpoint ckpt;
+    if (uncommitted_ || pos_ <= 0 || (int) committed_tokens.size() != pos_) return ckpt;
+    ckpt.tokens = committed_tokens;
+    ckpt.pos = pos_;
+    ckpt.dspark_synced = (ds_ != nullptr && !ds_states_.empty());
+
+    const size_t total_conv_floats =
+        (size_t) N_VIRT * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN;
+    ckpt.conv_state.resize(NCARD);
+    if (ckpt.dspark_synced) ckpt.ds_f_rnn.resize(NCARD);
+
+    for (int c = 0; c < NCARD; ++c) {
+        const auto& W = cards_[(size_t) c];
+        eck(cudaSetDevice(W.dev), "save_ckpt setdev");
+        ckpt.conv_state[(size_t) c].resize(total_conv_floats);
+        eck(cudaMemcpyAsync(ckpt.conv_state[(size_t) c].data(), W.conv_state,
+                            total_conv_floats * sizeof(float), cudaMemcpyDeviceToHost, W.st),
+            "save_ckpt conv_state");
+        if (ckpt.dspark_synced && ds_states_[(size_t) c].f_rnn_ring) {
+            constexpr size_t kFrnnFloats = (size_t) 64 * N_EMB;
+            ckpt.ds_f_rnn[(size_t) c].resize(kFrnnFloats);
+            eck(cudaMemcpyAsync(ckpt.ds_f_rnn[(size_t) c].data(), ds_states_[(size_t) c].f_rnn_ring,
+                                kFrnnFloats * sizeof(float), cudaMemcpyDeviceToHost, W.st),
+                "save_ckpt ds_f_rnn");
+        }
+    }
+    for (int c = 0; c < NCARD; ++c) {
+        eck(cudaSetDevice(cards_[(size_t) c].dev), "save_ckpt sync setdev");
+        eck(cudaStreamSynchronize(cards_[(size_t) c].st), "save_ckpt sync");
+    }
+    return ckpt;
+}
+
+bool InklingEngine::restore_prefix_checkpoint(const PrefixCheckpoint& ckpt) {
+    if (uncommitted_ || ckpt.empty()) return false;
+    const bool ds_active = (ds_ != nullptr && !ds_states_.empty());
+    if (ckpt.dspark_synced != ds_active) return false;
+    if (!is_prefix_rewind_swa_safe(ckpt.pos, max_written_pos_)) return false;
+    if ((int) ckpt.conv_state.size() != NCARD) return false;
+    const size_t total_conv_floats =
+        (size_t) N_VIRT * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN;
+    for (int c = 0; c < NCARD; ++c) {
+        if (ckpt.conv_state[(size_t) c].size() != total_conv_floats) return false;
+        if (ds_active && ((int) ckpt.ds_f_rnn.size() != NCARD ||
+                          ckpt.ds_f_rnn[(size_t) c].size() != (size_t) 64 * N_EMB)) {
+            return false;
+        }
+    }
+
+    for (int c = 0; c < NCARD; ++c) {
+        auto& W = cards_[(size_t) c];
+        eck(cudaSetDevice(W.dev), "restore_ckpt setdev");
+        eck(cudaMemcpyAsync(W.conv_state, ckpt.conv_state[(size_t) c].data(),
+                            total_conv_floats * sizeof(float), cudaMemcpyHostToDevice, W.st),
+            "restore_ckpt conv_state");
+        if (ds_active && ds_states_[(size_t) c].f_rnn_ring) {
+            eck(cudaMemcpyAsync(ds_states_[(size_t) c].f_rnn_ring, ckpt.ds_f_rnn[(size_t) c].data(),
+                                (size_t) 64 * N_EMB * sizeof(float), cudaMemcpyHostToDevice, W.st),
+                "restore_ckpt ds_f_rnn");
+        }
+    }
+    for (int c = 0; c < NCARD; ++c) {
+        eck(cudaSetDevice(cards_[(size_t) c].dev), "restore_ckpt sync setdev");
+        eck(cudaStreamSynchronize(cards_[(size_t) c].st), "restore_ckpt sync");
+    }
+
+    pos_ = ckpt.pos;
+    last_T_ = 0;
+    uncommitted_ = false;
+    last_skipped_head_ = false;
+    return true;
+}
+
+void InklingEngine::maybe_clear_rings(unsigned need_tags) {
+#if INK_NCARD > 1
+    if (tag_ + need_tags >= (unsigned) RING_CLEAR_PERIOD) {
+        for (int c = 0; c < NCARD; ++c) {
+            eck(cudaSetDevice(cards_[(size_t) c].dev), "ring clear setdev");
+            eck(cudaStreamSynchronize(cards_[(size_t) c].st), "ring clear sync");
+            const auto& r = m_.card(c).ring;
+            if (r.transport == RingTransport::BAR1_P2P) {
+                eck(cudaMemset(r.in,     0, r3_in_words()   * sizeof(unsigned long long)), "clr r3_in");
+                eck(cudaMemset(r.ag,     0, r3_ag_words()   * sizeof(unsigned long long)), "clr r3_ag");
+                eck(cudaMemset(r.f32_in, 0, rf32_in_words() * sizeof(unsigned long long)), "clr rf32_in");
+                eck(cudaMemset(r.f32_ag, 0, rf32_ag_words() * sizeof(unsigned long long)), "clr rf32_ag");
+            } else {
+                std::memset(r.in,     0, r3_in_words()   * sizeof(unsigned long long));
+                std::memset(r.ag,     0, r3_ag_words()   * sizeof(unsigned long long));
+                std::memset(r.f32_in, 0, rf32_in_words() * sizeof(unsigned long long));
+                std::memset(r.f32_ag, 0, rf32_ag_words() * sizeof(unsigned long long));
+            }
+            if (ds_ && (int) ds_states_.size() > c && ds_states_[(size_t) c].ring_tag) {
+                eck(cudaMemset(ds_states_[(size_t) c].ring_tag, 0, sizeof(unsigned)), "clr ds ring_tag");
+            }
+        }
+        tag_ = 1;
+    }
+#else
+    (void) need_tags;
+#endif
 }
 
 void InklingEngine::check_ring_errors() const {
@@ -754,30 +859,7 @@ std::vector<int> InklingEngine::run_window_impl(const std::vector<int>& tokens,
     const auto t0 = std::chrono::steady_clock::now();
 
     // Prevent 16-bit k_ring3 tag wraparound (zero tiny ring buffers every RING_CLEAR_PERIOD tags)
-#if INK_NCARD > 1
-    if (tag_ >= (unsigned) RING_CLEAR_PERIOD) {
-        for (int c = 0; c < NCARD; ++c) {
-            eck(cudaSetDevice(cards_[(size_t) c].dev), "ring clear setdev");
-            eck(cudaStreamSynchronize(cards_[(size_t) c].st), "ring clear sync");
-            const auto& r = m_.card(c).ring;
-            if (r.transport == RingTransport::BAR1_P2P) {
-                eck(cudaMemset(r.in,     0, r3_in_words()   * sizeof(unsigned long long)), "clr r3_in");
-                eck(cudaMemset(r.ag,     0, r3_ag_words()   * sizeof(unsigned long long)), "clr r3_ag");
-                eck(cudaMemset(r.f32_in, 0, rf32_in_words() * sizeof(unsigned long long)), "clr rf32_in");
-                eck(cudaMemset(r.f32_ag, 0, rf32_ag_words() * sizeof(unsigned long long)), "clr rf32_ag");
-            } else {
-                std::memset(r.in,     0, r3_in_words()   * sizeof(unsigned long long));
-                std::memset(r.ag,     0, r3_ag_words()   * sizeof(unsigned long long));
-                std::memset(r.f32_in, 0, rf32_in_words() * sizeof(unsigned long long));
-                std::memset(r.f32_ag, 0, rf32_ag_words() * sizeof(unsigned long long));
-            }
-            if (ds_ && (int) ds_states_.size() > c && ds_states_[(size_t) c].ring_tag) {
-                eck(cudaMemset(ds_states_[(size_t) c].ring_tag, 0, sizeof(unsigned)), "clr ds ring_tag");
-            }
-        }
-        tag_ = 1;
-    }
-#endif
+    maybe_clear_rings(1u);
 
     // Host-RAM token embeddings + tok_norm (0 MiB VRAM)
     for (int t = 0; t < T; ++t) {
@@ -855,6 +937,7 @@ std::vector<int> InklingEngine::run_window_impl(const std::vector<int>& tokens,
 
     last_T_ = T;
     last_skipped_head_ = eff_skip_head;
+    max_written_pos_ = std::max(max_written_pos_, pos_ + T);
 
     std::vector<int> greedy;
     if (!eff_skip_head) {

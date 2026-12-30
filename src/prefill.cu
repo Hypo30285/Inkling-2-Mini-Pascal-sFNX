@@ -622,6 +622,7 @@ void InklingEngine::prefill(const std::vector<int>& tokens) {
     for (int c = 0; c < NCARD; ++c) streams[(size_t) c] = cards_[(size_t) c].st;
 
     for (int off = 0; off < total; off += chunk_cap) {
+        maybe_clear_rings((unsigned) N_VIRT + 4u);
         const int C = std::min(chunk_cap, total - off);
         const int chunk_pos0 = pos_;
 
@@ -677,6 +678,7 @@ void InklingEngine::prefill(const std::vector<int>& tokens) {
         }
 
         pos_ += C;
+        max_written_pos_ = std::max(max_written_pos_, pos_);
     }
 
     last_prefill_ms = std::chrono::duration<double, std::milli>(

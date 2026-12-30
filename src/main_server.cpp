@@ -135,6 +135,8 @@ int main() {
     std::unique_ptr<ink::InklingModel> model;
     std::unique_ptr<ink::InklingEngine> engine;
     std::unique_ptr<ink::DSpark> dspark;
+    ink::PrefixCheckpoint prompt_ckpt;
+    ink::PrefixCheckpoint turn_ckpt;
     int dspark_block = 8;
 
     std::string line;
@@ -211,6 +213,8 @@ int main() {
                 engine.reset();
                 dspark.reset();
                 model.reset();
+                prompt_ckpt.clear();
+                turn_ckpt.clear();
 
                 model = std::make_unique<ink::InklingModel>(model_path, mopts);
                 engine = std::make_unique<ink::InklingEngine>(*model, eopts);
@@ -269,6 +273,7 @@ int main() {
                 const bool use_dspark = json_bool(line, "use_dspark", dspark != nullptr) && (dspark != nullptr);
                 const bool use_suffix = json_bool(line, "suffix_spec", ink::env_flag("INK_SUFFIX_SPEC", true));
                 const bool use_adapt_blk = json_bool(line, "adaptive_blk", ink::env_flag("INK_ADAPTIVE_BLK", true));
+                const bool use_prefix_cache = json_bool(line, "prefix_cache", ink::env_flag("INK_PREFIX_CACHE", true));
                 const int blk = std::max(2, std::min(8, (int) json_num(line, "dspark_block", dspark_block)));
                 auto stops = json_int_array(line, "stop_tokens");
                 if (stops.empty()) stops.push_back(model->hp().eos_token_id);
@@ -335,12 +340,34 @@ int main() {
                     else { rep_tok = tok; rep_run = 1; }
                 };
 
-                engine->reset();
                 const auto t_pp0 = std::chrono::steady_clock::now();
+                int prefix_reused = 0;
+                if (use_prefix_cache && prompt.size() > 16) {
+                    const int m_turn = ink::InklingEngine::match_prefix_checkpoint(
+                        turn_ckpt, prompt, engine->max_written_pos(), use_dspark);
+                    const int m_prompt = ink::InklingEngine::match_prefix_checkpoint(
+                        prompt_ckpt, prompt, engine->max_written_pos(), use_dspark);
+                    const ink::PrefixCheckpoint* chosen = nullptr;
+                    int best_m = 0;
+                    if (m_turn >= m_prompt && m_turn >= 16) {
+                        chosen = &turn_ckpt;
+                        best_m = m_turn;
+                    } else if (m_prompt >= 16) {
+                        chosen = &prompt_ckpt;
+                        best_m = m_prompt;
+                    }
+                    if (chosen && engine->restore_prefix_checkpoint(*chosen)) {
+                        prefix_reused = best_m;
+                    }
+                }
+                if (prefix_reused == 0) {
+                    engine->reset();
+                }
+
                 std::vector<int> history = prompt;
                 int last_tok = prompt.empty() ? 0 : prompt.back();
-                if (prompt.size() > 1) {
-                    std::vector<int> pre(prompt.begin(), prompt.end() - 1);
+                if ((int) prompt.size() > prefix_reused + 1) {
+                    std::vector<int> pre(prompt.begin() + prefix_reused, prompt.end() - 1);
                     engine->prefill(pre);
                 }
                 const int first_pos = engine->pos();
@@ -350,6 +377,9 @@ int main() {
                 const int tok0 = engine->sample_row(0, first_sp, history, rng);
                 engine->commit(1);
                 if (use_dspark) engine->dspark_inject(1, first_pos);
+                if (use_prefix_cache && !prompt.empty() && engine->pos() == (int) prompt.size()) {
+                    prompt_ckpt = engine->save_prefix_checkpoint(prompt);
+                }
                 const auto t_pp1 = std::chrono::steady_clock::now();
                 const double pp_ms = std::chrono::duration<double, std::milli>(t_pp1 - t_pp0).count();
 
@@ -583,6 +613,15 @@ int main() {
                     }
                 }
 
+                if (use_prefix_cache && engine->pos() > (int) prompt.size() &&
+                    engine->pos() <= (int) history.size()) {
+                    std::vector<int> comm(history.begin(), history.begin() + engine->pos());
+                    turn_ckpt = engine->save_prefix_checkpoint(comm);
+                } else if (!use_prefix_cache) {
+                    prompt_ckpt.clear();
+                    turn_ckpt.clear();
+                }
+
                 const double tg_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t_tg0).count();
                 const double acc = draft_proposed > 0 ? (double) draft_accepted / (double) draft_proposed : 0.0;
@@ -590,6 +629,7 @@ int main() {
                 std::ostringstream oss;
                 oss << "{\"event\":\"done\",\"req_id\":" << req_id
                     << ",\"pp_tok\":" << prompt.size() << ",\"pp_ms\":" << pp_ms
+                    << ",\"prefix_reused\":" << prefix_reused
                     << ",\"tg_tok\":" << gen_count << ",\"tg_ms\":" << tg_ms
                     << ",\"dspark_acc\":" << acc << ",\"dspark_tok_per_rd\":" << tpr
                     << ",\"suffix_rounds\":" << suffix_rounds

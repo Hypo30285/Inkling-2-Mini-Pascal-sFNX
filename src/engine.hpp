@@ -158,6 +158,25 @@ struct CardWork {
     std::vector<void*> host_allocs;
 };
 
+// Host-side checkpoint for bit-exact multi-turn prefix reuse (KV stays in VRAM,
+// tiny ShortConv recurrent state ~3.2 MiB/card + DSpark f_rnn_ring 576 KiB/card saved in host RAM).
+struct PrefixCheckpoint {
+    std::vector<int> tokens;                      // exact committed token sequence [0..pos-1]
+    int pos = 0;                                  // engine pos_ at snapshot time
+    bool dspark_synced = false;                   // whether DSpark KV + f_rnn_ring are synchronized
+    std::vector<std::vector<float>> conv_state;   // [NCARD][N_VIRT * CONV_CH_CARD * 3]
+    std::vector<std::vector<float>> ds_f_rnn;     // [NCARD][64 * N_EMB] (populated when dspark_synced)
+
+    bool empty() const { return pos <= 0 || tokens.empty(); }
+    void clear() {
+        tokens.clear();
+        pos = 0;
+        dspark_synced = false;
+        conv_state.clear();
+        ds_f_rnn.clear();
+    }
+};
+
 class InklingEngine {
 public:
     InklingEngine(InklingModel& model, const EngineOpts& opts = EngineOpts{});
@@ -167,8 +186,37 @@ public:
 
     void reset();
     int pos() const { return pos_; }
+    int max_written_pos() const { return max_written_pos_; }
     int max_ctx() const { return opts_.max_ctx; }
     const EngineOpts& opts() const { return opts_; }
+
+    // Exact SWA circular-ring safety check for rewinding KV cache from max_written_pos back to ckpt_pos:
+    // SWA slots [max(0, ckpt_pos - SWA_WINDOW) .. ckpt_pos - 1] remain untouched iff either no circular
+    // wrap occurred (max_written_pos <= SWA_WINDOW) or post-checkpoint writes stayed within SWA pad (< INK_MAXT).
+    static inline bool is_prefix_rewind_swa_safe(int ckpt_pos, int max_written_pos) {
+        if (ckpt_pos <= 0 || ckpt_pos > max_written_pos) return false;
+        if (max_written_pos <= SWA_WINDOW) return true;
+        return (max_written_pos - ckpt_pos) < INK_MAXT;
+    }
+
+    // Returns ckpt.pos if ckpt is a strict, SWA-safe prefix of prompt (leaving >= 1 trailing token
+    // to verify/sample) with matching DSpark state; otherwise returns 0.
+    static inline int match_prefix_checkpoint(const PrefixCheckpoint& ckpt,
+                                              const std::vector<int>& prompt,
+                                              int max_written_pos,
+                                              bool dspark_active) {
+        if (ckpt.empty() || ckpt.pos != (int) ckpt.tokens.size()) return 0;
+        if (ckpt.dspark_synced != dspark_active) return 0;
+        if (!is_prefix_rewind_swa_safe(ckpt.pos, max_written_pos)) return 0;
+        if (prompt.size() <= ckpt.tokens.size()) return 0;
+        for (size_t i = 0; i < ckpt.tokens.size(); ++i) {
+            if (prompt[i] != ckpt.tokens[i]) return 0;
+        }
+        return ckpt.pos;
+    }
+
+    PrefixCheckpoint save_prefix_checkpoint(const std::vector<int>& committed_tokens) const;
+    bool restore_prefix_checkpoint(const PrefixCheckpoint& ckpt);
 
     // Prefill prompt tokens[0..N-1] via batched chunks (no logits required until final token).
     void prefill(const std::vector<int>& tokens);
@@ -227,6 +275,7 @@ private:
     InklingModel& m_;
     EngineOpts opts_;
     int pos_ = 0;
+    int max_written_pos_ = 0;
     unsigned tag_ = 1;
     int last_T_ = 0;
     bool uncommitted_ = false;
@@ -244,6 +293,7 @@ private:
     void launch_card_prefill_chunk(int c, int pos0, int C, const float* host_emb, bool capture_taps);
     void refine_coinflip_row_f64(int abs_row, std::vector<Cand>& cands,
                                  const PenaltyRow* pen_opt = nullptr) const;
+    void maybe_clear_rings(unsigned need_tags = 1);
     void check_ring_errors() const;
 
     bool coinflip_f64_enabled_ = true;
