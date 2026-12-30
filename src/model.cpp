@@ -112,6 +112,38 @@ void dequant_q6_k_row(const uint8_t* src, float* dst, int n) {
     }
 }
 
+void dequant_q4_0_row(const uint8_t* src, float* dst, int n) {
+    const int nb = n / 32;
+    for (int b = 0; b < nb; ++b) {
+        const uint8_t* p = src + (size_t) b * 18;
+        uint16_t d16;
+        std::memcpy(&d16, p, 2);
+        const float d = f16_to_f32_host(d16);
+        const uint8_t* qs = p + 2;
+        for (int j = 0; j < 16; ++j) {
+            dst[b * 32 + j]      = d * (float) ((int) (qs[j] & 0xFu) - 8);
+            dst[b * 32 + 16 + j] = d * (float) ((int) (qs[j] >> 4) - 8);
+        }
+    }
+}
+
+void dequant_q4_1_row(const uint8_t* src, float* dst, int n) {
+    const int nb = n / 32;
+    for (int b = 0; b < nb; ++b) {
+        const uint8_t* p = src + (size_t) b * 20;
+        uint16_t d16, m16;
+        std::memcpy(&d16, p, 2);
+        std::memcpy(&m16, p + 2, 2);
+        const float d = f16_to_f32_host(d16);
+        const float m = f16_to_f32_host(m16);
+        const uint8_t* qs = p + 4;
+        for (int j = 0; j < 16; ++j) {
+            dst[b * 32 + j]      = d * (float) (qs[j] & 0xFu) + m;
+            dst[b * 32 + 16 + j] = d * (float) (qs[j] >> 4) + m;
+        }
+    }
+}
+
 void quantize_q8_0_row(const float* src, int8_t* q_out, uint16_t* d_out, int n) {
     const int nb = n / 32;
     for (int b = 0; b < nb; ++b) {
@@ -151,7 +183,7 @@ float* upload_f32_tensor(CardModel& cm, const Tensor& t, size_t off_elems = 0, s
 }
 
 // Pack a 2D slice of rows [r0, r1) and columns [c0, c1) from a GGUF tensor into GPU DW.
-// Supports Q8_0 -> Split-Q8S, Q6_K (raw if c0%256==0 and cols%256==0, else repacked to Q8S), F32.
+// Supports Q8_0 -> Split-Q8S, Q4_1/Q4_0 -> Split-Q4S, Q6_K (raw if 256-aligned, else repacked to Q8S), F32.
 DW upload_dense_slice(CardModel& cm, const Tensor& t, int r0, int r1, int c0, int c1) {
     DW w;
     const int n_out = r1 - r0;
@@ -183,6 +215,47 @@ DW upload_dense_slice(CardModel& cm, const Tensor& t, int r0, int r1, int c0, in
         w.q8s.d = reinterpret_cast<uint16_t*>(dev_alloc(cm, hd.size() * sizeof(uint16_t)));
         ck(cudaMemcpy(w.q8s.q, hq.data(), hq.size(), cudaMemcpyHostToDevice), "upload Q8S q");
         ck(cudaMemcpy(w.q8s.d, hd.data(), hd.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "upload Q8S d");
+        return w;
+    }
+
+    if (t.type == T_Q4_0 || t.type == T_Q4_1) {
+        if (c0 % 32 != 0 || n_in % 32 != 0)
+            throw std::runtime_error("model: Q4_0/Q4_1 col slice not 32-aligned on '" + t.name + "'");
+        const bool is_q4_1 = (t.type == T_Q4_1);
+        const int nb = n_in / 32;
+        const int b0 = c0 / 32;
+        const size_t blk_bytes = is_q4_1 ? 20 : 18;
+        const size_t row_qbytes = (size_t) n_in / 2;
+        std::vector<uint8_t> hqs((size_t) n_out * row_qbytes);
+        std::vector<uint16_t> hd((size_t) n_out * nb);
+        std::vector<uint16_t> hm(is_q4_1 ? ((size_t) n_out * nb) : 0);
+        for (int r = 0; r < n_out; ++r) {
+            const uint8_t* row = t.data + (size_t) (r0 + r) * src_rb + (size_t) b0 * blk_bytes;
+            uint8_t* dqs = hqs.data() + (size_t) r * row_qbytes;
+            uint16_t* dd = hd.data() + (size_t) r * nb;
+            uint16_t* dm = is_q4_1 ? (hm.data() + (size_t) r * nb) : nullptr;
+            for (int b = 0; b < nb; ++b) {
+                const uint8_t* blk = row + (size_t) b * blk_bytes;
+                std::memcpy(&dd[b], blk, 2);
+                if (is_q4_1) {
+                    std::memcpy(&dm[b], blk + 2, 2);
+                    std::memcpy(dqs + b * 16, blk + 4, 16);
+                } else {
+                    std::memcpy(dqs + b * 16, blk + 2, 16);
+                }
+            }
+        }
+        w.type = t.type;
+        w.split_packed = true;
+        w.row_bytes = (size_t) nb * blk_bytes;
+        w.q4s.qs = reinterpret_cast<uint8_t*>(dev_alloc(cm, hqs.size()));
+        w.q4s.d  = reinterpret_cast<uint16_t*>(dev_alloc(cm, hd.size() * sizeof(uint16_t)));
+        ck(cudaMemcpy(w.q4s.qs, hqs.data(), hqs.size(), cudaMemcpyHostToDevice), "upload Q4S qs");
+        ck(cudaMemcpy(w.q4s.d, hd.data(), hd.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "upload Q4S d");
+        if (is_q4_1) {
+            w.q4s.m = reinterpret_cast<uint16_t*>(dev_alloc(cm, hm.size() * sizeof(uint16_t)));
+            ck(cudaMemcpy(w.q4s.m, hm.data(), hm.size() * sizeof(uint16_t), cudaMemcpyHostToDevice), "upload Q4S m");
+        }
         return w;
     }
 
@@ -241,10 +314,15 @@ DW upload_dense_slice(CardModel& cm, const Tensor& t, int r0, int r1, int c0, in
 // Pack ONE routed expert's gate_up slice [gate ff0..ff1; up FF_EXP+ff0..FF_EXP+ff1] into dst buffer.
 // Layouts:
 //   - T_Q8_0 -> Split-Q8S per expert: [int8 q[2*ffs * N_EMB] | uint16 d[2*ffs * (N_EMB/32)]]
+//   - T_Q4_0 -> Split-Q4S per expert: [uint8 qs[2*ffs * (N_EMB/2)] | uint16 d[2*ffs * (N_EMB/32)]]
+//   - T_Q4_1 -> Split-Q4S per expert: [uint8 qs[2*ffs * (N_EMB/2)] | uint16 d[2*ffs * (N_EMB/32)] | uint16 m[2*ffs * (N_EMB/32)]]
 //   - T_Q6_K -> raw block_q6_K rows:  [2*ffs * (N_EMB/256 * 210)]
 //   - T_Q4_K -> raw block_q4_K rows:  [2*ffs * (N_EMB/256 * 144)]
 size_t pack_expert_gu_bytes(uint32_t type, int ffs) {
-    if (type == T_Q8_0) return (size_t) (2 * ffs) * ((size_t) N_EMB + (size_t) (N_EMB / 32) * 2);
+    const int nb = N_EMB / 32;
+    if (type == T_Q8_0) return (size_t) (2 * ffs) * ((size_t) N_EMB + (size_t) nb * 2);
+    if (type == T_Q4_0) return (size_t) (2 * ffs) * ((size_t) (N_EMB / 2) + (size_t) nb * 2);
+    if (type == T_Q4_1) return (size_t) (2 * ffs) * ((size_t) (N_EMB / 2) + (size_t) nb * 4);
     if (type == T_Q6_K) return (size_t) (2 * ffs) * (size_t) (N_EMB / 256) * 210;
     if (type == T_Q4_K) return (size_t) (2 * ffs) * (size_t) (N_EMB / 256) * 144;
     throw std::runtime_error("model: unsupported gate_up_exps type " + std::to_string(type));
@@ -270,6 +348,47 @@ void pack_expert_gu(const Tensor& t, int exp_id, int ff0, int ffs, uint8_t* dst)
                 for (int b = 0; b < nb; ++b) {
                     std::memcpy(&dd[b], row + (size_t) b * 34, 2);
                     std::memcpy(dq + b * 32, row + (size_t) b * 34 + 2, 32);
+                }
+            }
+        }
+    } else if (t.type == T_Q4_0) {
+        const int nrows = 2 * ffs;
+        const int nb = N_EMB / 32;
+        const size_t row_qbytes = N_EMB / 2;
+        uint8_t* qs_base = dst;
+        uint16_t* dd_base = reinterpret_cast<uint16_t*>(dst + (size_t) nrows * row_qbytes);
+        for (int half = 0; half < 2; ++half) {
+            const int src_r0 = half * FF_EXP + ff0;
+            for (int r = 0; r < ffs; ++r) {
+                const uint8_t* row = exp_base + (size_t) (src_r0 + r) * src_rb;
+                const int dr = half * ffs + r;
+                uint8_t* dqs = qs_base + (size_t) dr * row_qbytes;
+                uint16_t* dd = dd_base + (size_t) dr * nb;
+                for (int b = 0; b < nb; ++b) {
+                    std::memcpy(&dd[b], row + (size_t) b * 18, 2);
+                    std::memcpy(dqs + b * 16, row + (size_t) b * 18 + 2, 16);
+                }
+            }
+        }
+    } else if (t.type == T_Q4_1) {
+        const int nrows = 2 * ffs;
+        const int nb = N_EMB / 32;
+        const size_t row_qbytes = N_EMB / 2;
+        uint8_t* qs_base = dst;
+        uint16_t* dd_base = reinterpret_cast<uint16_t*>(dst + (size_t) nrows * row_qbytes);
+        uint16_t* dm_base = dd_base + (size_t) nrows * nb;
+        for (int half = 0; half < 2; ++half) {
+            const int src_r0 = half * FF_EXP + ff0;
+            for (int r = 0; r < ffs; ++r) {
+                const uint8_t* row = exp_base + (size_t) (src_r0 + r) * src_rb;
+                const int dr = half * ffs + r;
+                uint8_t* dqs = qs_base + (size_t) dr * row_qbytes;
+                uint16_t* dd = dd_base + (size_t) dr * nb;
+                uint16_t* dm = dm_base + (size_t) dr * nb;
+                for (int b = 0; b < nb; ++b) {
+                    std::memcpy(&dd[b], row + (size_t) b * 20, 2);
+                    std::memcpy(&dm[b], row + (size_t) b * 20 + 2, 2);
+                    std::memcpy(dqs + b * 16, row + (size_t) b * 20 + 4, 16);
                 }
             }
         }
@@ -1029,6 +1148,10 @@ void InklingModel::embed_token(int token_id, float* out_normed) const {
         dequant_q8_0_row(row, out_normed, N_EMB);
     } else if (tok_embd_t_->type == T_Q6_K) {
         dequant_q6_k_row(row, out_normed, N_EMB);
+    } else if (tok_embd_t_->type == T_Q4_1) {
+        dequant_q4_1_row(row, out_normed, N_EMB);
+    } else if (tok_embd_t_->type == T_Q4_0) {
+        dequant_q4_0_row(row, out_normed, N_EMB);
     } else if (tok_embd_t_->type == T_F32) {
         std::memcpy(out_normed, row, N_EMB * sizeof(float));
     } else {
@@ -1311,8 +1434,9 @@ void InklingModel::load_weights(const ModelOpts& opts) {
     if (want_clusters) {
         load_or_build_vhead_clusters(out_t, target_clusters, card_clusters);
     }
-    std::fprintf(stderr, "ink: lm_head mode -> %s%s\n",
-                 use_6p2 ? "VHead6p2 lossless 6+2 split-plane (0 MiB extra weight VRAM)" : "legacy dense (Q8S/Q6_K)",
+    std::fprintf(stderr, "ink: lm_head mode -> %s%s%s\n",
+                 use_6p2 ? "VHead6p2 lossless 6+2 split-plane (0 MiB extra weight VRAM)" : "dense ",
+                 use_6p2 ? "" : type_info(out_t.type).name,
                  want_clusters ? " + spherical k-means clusters" : "");
 
     // Parallel load per card (non-MoE weights first so we measure exact free VRAM before ExpertCache!)
@@ -1572,7 +1696,7 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                             L.gate_up_exps.n_out = 2 * ffs_c;
                             L.gate_up_exps.row_bytes = t_gu.row_bytes();
                             L.gate_up_exps.exp_stride = gub;
-                            L.gate_up_exps.split_packed = (t_gu.type == T_Q8_0);
+                            L.gate_up_exps.split_packed = (t_gu.type == T_Q8_0 || t_gu.type == T_Q4_0 || t_gu.type == T_Q4_1);
                             L.gate_up_exps.p = dev_alloc(cm, gu_tot);
                             ck(cudaMemcpyAsync(L.gate_up_exps.p, gu_buf, gu_tot, cudaMemcpyHostToDevice, upload_st), "upload gu_exps");
 
@@ -1767,7 +1891,7 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                         L.gate_up_exps.n_out = 2 * ffs_c;
                         L.gate_up_exps.row_bytes = t_gu.row_bytes();
                         L.gate_up_exps.exp_stride = pack_expert_gu_bytes(t_gu.type, ffs_c);
-                        L.gate_up_exps.split_packed = (t_gu.type == T_Q8_0);
+                        L.gate_up_exps.split_packed = (t_gu.type == T_Q8_0 || t_gu.type == T_Q4_0 || t_gu.type == T_Q4_1);
                         L.gate_up_exps.ep = ec.ep_gu + (size_t) ip * N_EXP;
 
                         L.down_exps.type = t_dn.type;

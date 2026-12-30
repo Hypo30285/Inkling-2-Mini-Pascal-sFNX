@@ -593,9 +593,11 @@ void InklingEngine::launch_card_window(int c, int T, bool save_snaps, bool captu
             mark_b(pstats_.loop_ctrl_ms);
         }
 
-        // FFN RMSNorm -> F32 (for router) + Split-Q8 (+ exact int32 xsum if gate_up is Q4_K; zero BlockQ8_1!)
+        // FFN RMSNorm -> F32 (for router) + Split-Q8 (+ exact int32 xsum if gate_up is Q4_K/Q4_1/Q4_0; zero BlockQ8_1!)
         mark_a();
-        const bool need_xsum_gu = (L.gate_up_exps.type == T_Q4_K);
+        const bool need_xsum_gu = (L.gate_up_exps.type == T_Q4_K ||
+                                   L.gate_up_exps.type == T_Q4_1 ||
+                                   L.gate_up_exps.type == T_Q4_0);
         rms_norm_quant(W.cur, L.ffn_norm, W.ctrl_tmp, W.xq, W.xd,
                        nullptr, T, N_EMB, hp.rms_eps, st,
                        need_xsum_gu ? W.xsum : nullptr);

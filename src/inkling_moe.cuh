@@ -581,6 +581,80 @@ static __global__ void __launch_bounds__(256) k_moe_gu_q4k(
     if (lane4 == 0) moe_gu[(size_t) pair * n_out + row] = acc;
 }
 
+// (3d) Split-Q4_0 / Split-Q4_1 gate_up: 8 lanes/row (32 rows/block), NB=72 = 8*9 exact 0 tail waste!
+template <bool IS_Q4_1, bool HAS_XSUM>
+static __global__ void __launch_bounds__(256) k_moe_gu_q4s(
+    const char* __restrict__ w_p, const char* const* __restrict__ w_ep, size_t exp_stride,
+    int n_out, const int* __restrict__ top_ids,
+    const int8_t* __restrict__ xq, const float* __restrict__ xd, const int* __restrict__ xsum,
+    float* __restrict__ moe_gu) {
+    static_assert(N_EMB == 2304, "Q4S gate_up requires N_EMB = 72 * 32 = 8 * 9 * 32");
+    constexpr int NB = N_EMB / 32;            // 72
+    constexpr int ROW_QBYTES = N_EMB / 2;     // 1152 (exact 16B aligned)
+    const int row = blockIdx.x * 32 + (threadIdx.x >> 3);
+    const int lane8 = threadIdx.x & 7;
+    const int pair = blockIdx.y;
+    if (row >= n_out) return;
+
+    const int t = pair / TOP_K;
+    const int exp_id = top_ids[pair];
+    const char* we = moe_exp_base(w_p, w_ep, exp_stride, exp_id);
+
+    const uint8_t* wqs = reinterpret_cast<const uint8_t*>(we) + (size_t) row * ROW_QBYTES;
+    const uint16_t* wd_base = reinterpret_cast<const uint16_t*>(we + (size_t) n_out * ROW_QBYTES);
+    const uint16_t* wd = wd_base + (size_t) row * NB;
+    const uint16_t* wm = IS_Q4_1 ? (wd_base + (size_t) n_out * NB + (size_t) row * NB) : nullptr;
+
+    const int8_t* xqt = xq + (size_t) t * N_EMB;
+    const float* xdt = xd + (size_t) t * NB;
+    const int* xst = HAS_XSUM ? (xsum + (size_t) t * NB) : nullptr;
+
+    float acc = 0.0f;
+#pragma unroll 1
+    for (int b = lane8; b < NB; b += 8) {
+        const uint4 qv = __ldg(reinterpret_cast<const uint4*>(wqs + (size_t) b * 16));
+        const int4 al = *reinterpret_cast<const int4*>(xqt + b * 32);
+        const int4 ah = *reinterpret_cast<const int4*>(xqt + b * 32 + 16);
+
+        int s = __dp4a((int) (qv.x & 0x0F0F0F0Fu), al.x, 0);
+        s = __dp4a((int) (qv.y & 0x0F0F0F0Fu), al.y, s);
+        s = __dp4a((int) (qv.z & 0x0F0F0F0Fu), al.z, s);
+        s = __dp4a((int) (qv.w & 0x0F0F0F0Fu), al.w, s);
+        s = __dp4a((int) ((qv.x >> 4) & 0x0F0F0F0Fu), ah.x, s);
+        s = __dp4a((int) ((qv.y >> 4) & 0x0F0F0F0Fu), ah.y, s);
+        s = __dp4a((int) ((qv.z >> 4) & 0x0F0F0F0Fu), ah.z, s);
+        s = __dp4a((int) ((qv.w >> 4) & 0x0F0F0F0Fu), ah.w, s);
+
+        int asum;
+        if constexpr (HAS_XSUM) {
+            asum = xst[b];
+        } else {
+            asum = __dp4a(0x01010101, al.x, 0);
+            asum = __dp4a(0x01010101, al.y, asum);
+            asum = __dp4a(0x01010101, al.z, asum);
+            asum = __dp4a(0x01010101, al.w, asum);
+            asum = __dp4a(0x01010101, ah.x, asum);
+            asum = __dp4a(0x01010101, ah.y, asum);
+            asum = __dp4a(0x01010101, ah.z, asum);
+            asum = __dp4a(0x01010101, ah.w, asum);
+        }
+
+        const float dw = __half2float(__ushort_as_half(__ldg(wd + b)));
+        const float da = xdt[b];
+        if constexpr (IS_Q4_1) {
+            const float mw = __half2float(__ushort_as_half(__ldg(wm + b)));
+            acc = fmaf(dw * da, (float) s, fmaf(mw * da, (float) asum, acc));
+        } else {
+            acc = fmaf(dw * da, (float) (s - 8 * asum), acc);
+        }
+    }
+
+    acc += __shfl_xor_sync(0xffffffffu, acc, 4);
+    acc += __shfl_xor_sync(0xffffffffu, acc, 2);
+    acc += __shfl_xor_sync(0xffffffffu, acc, 1);
+    if (lane8 == 0) moe_gu[(size_t) pair * n_out + row] = acc;
+}
+
 // -----------------------------------------------------------------------------
 // 4. Fused SiTU -> Split-Q8 Activation Quantization (+ exact int32 block sum!)
 // -----------------------------------------------------------------------------
@@ -1222,6 +1296,114 @@ static __global__ void __launch_bounds__(256, 4) k_moe_gu_q4k_grp(
     }
 }
 
+// Grouped Split-Q4_0 / Split-Q4_1 gate_up (TB=4 register accumulators, LPR=8, 32 rows/block, hoisted 1x unpack, 0 spills!)
+template <bool IS_Q4_1, bool HAS_XSUM>
+static __global__ void __launch_bounds__(256, 4) k_moe_gu_q4s_grp(
+    const char* __restrict__ w_p, const char* const* __restrict__ w_ep, size_t exp_stride,
+    int n_out, const int* __restrict__ exp_cnt, const int* __restrict__ exp_pairs,
+    const int* __restrict__ active_exp, const int* __restrict__ n_active,
+    const int8_t* __restrict__ xq, const float* __restrict__ xd, const int* __restrict__ xsum,
+    float* __restrict__ moe_gu) {
+    constexpr int NB = N_EMB / 32;            // 72
+    constexpr int ROW_QBYTES = N_EMB / 2;     // 1152
+
+    int exp_id = blockIdx.y;
+    if (active_exp != nullptr && n_active != nullptr) {
+        if ((int) blockIdx.y >= *n_active) return;
+        exp_id = active_exp[blockIdx.y];
+    }
+    const int cnt = exp_cnt[exp_id];
+    if (cnt <= 0) return;
+
+    __shared__ int s_pairs[MOE_GRP_STRIDE];
+    __shared__ int s_toks[MOE_GRP_STRIDE];
+    if (threadIdx.x < cnt) {
+        const int p = exp_pairs[exp_id * MOE_GRP_STRIDE + threadIdx.x];
+        s_pairs[threadIdx.x] = p;
+        s_toks[threadIdx.x] = p / TOP_K;
+    }
+    __syncthreads();
+
+    const int row = blockIdx.x * 32 + (threadIdx.x >> 3);
+    const int lane8 = threadIdx.x & 7;
+    if (row >= n_out) return;
+
+    const char* we = moe_exp_base(w_p, w_ep, exp_stride, exp_id);
+    const uint8_t* wqs = reinterpret_cast<const uint8_t*>(we) + (size_t) row * ROW_QBYTES;
+    const uint16_t* wd_base = reinterpret_cast<const uint16_t*>(we + (size_t) n_out * ROW_QBYTES);
+    const uint16_t* wd = wd_base + (size_t) row * NB;
+    const uint16_t* wm = IS_Q4_1 ? (wd_base + (size_t) n_out * NB + (size_t) row * NB) : nullptr;
+
+    for (int j0 = 0; j0 < cnt; j0 += 4) {
+        const int m = min(4, cnt - j0);
+        const int t0 = s_toks[j0];
+        const int t1 = (m > 1) ? s_toks[j0 + 1] : t0;
+        const int t2 = (m > 2) ? s_toks[j0 + 2] : t0;
+        const int t3 = (m > 3) ? s_toks[j0 + 3] : t0;
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+
+#pragma unroll 1
+        for (int b = lane8; b < NB; b += 8) {
+            const uint4 qv = __ldg(reinterpret_cast<const uint4*>(wqs + (size_t) b * 16));
+            const float dw = __half2float(__ushort_as_half(__ldg(wd + b)));
+            const float mw = IS_Q4_1 ? __half2float(__ushort_as_half(__ldg(wm + b))) : 0.0f;
+            const int qxl = (int) (qv.x & 0x0F0F0F0Fu), qxh = (int) ((qv.x >> 4) & 0x0F0F0F0Fu);
+            const int qyl = (int) (qv.y & 0x0F0F0F0Fu), qyh = (int) ((qv.y >> 4) & 0x0F0F0F0Fu);
+            const int qzl = (int) (qv.z & 0x0F0F0F0Fu), qzh = (int) ((qv.z >> 4) & 0x0F0F0F0Fu);
+            const int qwl = (int) (qv.w & 0x0F0F0F0Fu), qwh = (int) ((qv.w >> 4) & 0x0F0F0F0Fu);
+
+            auto dot_t = [&](int t) -> float {
+                const int8_t* xqt = xq + (size_t) t * N_EMB + b * 32;
+                const int4 al = *reinterpret_cast<const int4*>(xqt);
+                const int4 ah = *reinterpret_cast<const int4*>(xqt + 16);
+                int s = __dp4a(qxl, al.x, 0);
+                s = __dp4a(qyl, al.y, s);
+                s = __dp4a(qzl, al.z, s);
+                s = __dp4a(qwl, al.w, s);
+                s = __dp4a(qxh, ah.x, s);
+                s = __dp4a(qyh, ah.y, s);
+                s = __dp4a(qzh, ah.z, s);
+                s = __dp4a(qwh, ah.w, s);
+
+                int asum;
+                if constexpr (HAS_XSUM) {
+                    asum = xsum[(size_t) t * NB + b];
+                } else {
+                    asum = __dp4a(0x01010101, al.x, 0);
+                    asum = __dp4a(0x01010101, al.y, asum);
+                    asum = __dp4a(0x01010101, al.z, asum);
+                    asum = __dp4a(0x01010101, al.w, asum);
+                    asum = __dp4a(0x01010101, ah.x, asum);
+                    asum = __dp4a(0x01010101, ah.y, asum);
+                    asum = __dp4a(0x01010101, ah.z, asum);
+                    asum = __dp4a(0x01010101, ah.w, asum);
+                }
+
+                const float da = xd[(size_t) t * NB + b];
+                if constexpr (IS_Q4_1) {
+                    return fmaf(dw * da, (float) s, (mw * da) * (float) asum);
+                } else {
+                    return (dw * da) * (float) (s - 8 * asum);
+                }
+            };
+            a0 += dot_t(t0);
+            if (m > 1) a1 += dot_t(t1);
+            if (m > 2) a2 += dot_t(t2);
+            if (m > 3) a3 += dot_t(t3);
+        }
+        auto finish = [&](float v, int idx) {
+            v += __shfl_xor_sync(0xffffffffu, v, 4);
+            v += __shfl_xor_sync(0xffffffffu, v, 2);
+            v += __shfl_xor_sync(0xffffffffu, v, 1);
+            if (lane8 == 0) moe_gu[(size_t) s_pairs[idx] * n_out + row] = v;
+        };
+        finish(a0, j0 + 0);
+        if (m > 1) finish(a1, j0 + 1);
+        if (m > 2) finish(a2, j0 + 2);
+        if (m > 3) finish(a3, j0 + 3);
+    }
+}
+
 // Grouped Split-Q8S down (TB=4 register accumulators, LPR in {4, 8, 16}, zero-tail-waste at LPR=4 for ffs=576!)
 template <int LPR>
 static __global__ void __launch_bounds__(256, 4) k_moe_down_q8s_grp(
@@ -1538,6 +1720,55 @@ inline void moe_gate_up(const DW& gate_up_exps, const int* top_ids,
                 detail::k_moe_gu_q4k<false, false><<<grid, 256, 0, st>>>(
                     wp, gate_up_exps.ep, gate_up_exps.exp_stride, gate_up_exps.row_bytes,
                     gate_up_exps.n_out, top_ids, nullptr, xq, xd, nullptr, moe_gu);
+            }
+        }
+    } else if (gate_up_exps.type == T_Q4_0 || gate_up_exps.type == T_Q4_1) {
+        const bool is_q4_1 = (gate_up_exps.type == T_Q4_1);
+        if (use_grp) {
+            const dim3 grid((gate_up_exps.n_out + 31) / 32, grp_gy);
+            if (is_q4_1) {
+                if (xsum_opt) {
+                    detail::k_moe_gu_q4s_grp<true, true><<<grid, 256, 0, st>>>(
+                        wp, gate_up_exps.ep, gate_up_exps.exp_stride, gate_up_exps.n_out,
+                        exp_cnt_opt, exp_pairs_opt, aexp, nact, xq, xd, xsum_opt, moe_gu);
+                } else {
+                    detail::k_moe_gu_q4s_grp<true, false><<<grid, 256, 0, st>>>(
+                        wp, gate_up_exps.ep, gate_up_exps.exp_stride, gate_up_exps.n_out,
+                        exp_cnt_opt, exp_pairs_opt, aexp, nact, xq, xd, nullptr, moe_gu);
+                }
+            } else {
+                if (xsum_opt) {
+                    detail::k_moe_gu_q4s_grp<false, true><<<grid, 256, 0, st>>>(
+                        wp, gate_up_exps.ep, gate_up_exps.exp_stride, gate_up_exps.n_out,
+                        exp_cnt_opt, exp_pairs_opt, aexp, nact, xq, xd, xsum_opt, moe_gu);
+                } else {
+                    detail::k_moe_gu_q4s_grp<false, false><<<grid, 256, 0, st>>>(
+                        wp, gate_up_exps.ep, gate_up_exps.exp_stride, gate_up_exps.n_out,
+                        exp_cnt_opt, exp_pairs_opt, aexp, nact, xq, xd, nullptr, moe_gu);
+                }
+            }
+        } else {
+            const dim3 grid((gate_up_exps.n_out + 31) / 32, n_pairs);
+            if (is_q4_1) {
+                if (xsum_opt) {
+                    detail::k_moe_gu_q4s<true, true><<<grid, 256, 0, st>>>(
+                        wp, gate_up_exps.ep, gate_up_exps.exp_stride, gate_up_exps.n_out,
+                        top_ids, xq, xd, xsum_opt, moe_gu);
+                } else {
+                    detail::k_moe_gu_q4s<true, false><<<grid, 256, 0, st>>>(
+                        wp, gate_up_exps.ep, gate_up_exps.exp_stride, gate_up_exps.n_out,
+                        top_ids, xq, xd, nullptr, moe_gu);
+                }
+            } else {
+                if (xsum_opt) {
+                    detail::k_moe_gu_q4s<false, true><<<grid, 256, 0, st>>>(
+                        wp, gate_up_exps.ep, gate_up_exps.exp_stride, gate_up_exps.n_out,
+                        top_ids, xq, xd, xsum_opt, moe_gu);
+                } else {
+                    detail::k_moe_gu_q4s<false, false><<<grid, 256, 0, st>>>(
+                        wp, gate_up_exps.ep, gate_up_exps.exp_stride, gate_up_exps.n_out,
+                        top_ids, xq, xd, nullptr, moe_gu);
+                }
             }
         }
     } else {

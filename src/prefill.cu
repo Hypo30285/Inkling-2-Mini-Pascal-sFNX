@@ -76,6 +76,7 @@ struct PrefillArena {
 
     int8_t* xq = nullptr;          // [C * max(2*N_EMB, Q_DIM_CARD)]
     float* xd = nullptr;           // [C * (max(2*N_EMB, Q_DIM_CARD) / 32)]
+    int* xsum = nullptr;           // [C * (N_EMB / 32)] exact int32 block sums for Q4_K/Q4_1/Q4_0 gate_up
 
     float* q_buf = nullptr;        // [C * Q_DIM_CARD]
     float* k_buf = nullptr;        // [C * KV_DIM_CARD]
@@ -145,6 +146,7 @@ struct PrefillArena {
 
         take(dst.xq,            c * xq_dim);
         take(dst.xd,            c * (xq_dim / 32));
+        take(dst.xsum,          c * (N_EMB / 32));
 
         take(dst.q_buf,         c * Q_DIM_CARD);
         take(dst.k_buf,         c * KV_DIM_CARD);
@@ -459,8 +461,12 @@ void InklingEngine::launch_card_prefill_chunk(int c, int pos0, int C, const floa
                          pf.xq, pf.xd, nullptr, st, hp.rms_eps);
         }
 
-        // FFN RMSNorm -> write BOTH norm_f32 (for F32 router) and Split-Q8 (for routed gate_up)
-        rms_norm_quant(pf.cur, L.ffn_norm, pf.norm_f32, pf.xq, pf.xd, nullptr, C, N_EMB, hp.rms_eps, st);
+        // FFN RMSNorm -> write norm_f32 (for F32 router) + Split-Q8 (+ int32 xsum for Q4_K/Q4_1/Q4_0 gate_up)
+        const bool need_xsum_gu = (L.gate_up_exps.type == T_Q4_K ||
+                                   L.gate_up_exps.type == T_Q4_1 ||
+                                   L.gate_up_exps.type == T_Q4_0);
+        rms_norm_quant(pf.cur, L.ffn_norm, pf.norm_f32, pf.xq, pf.xd, nullptr, C, N_EMB, hp.rms_eps, st,
+                       need_xsum_gu ? pf.xsum : nullptr);
 
         // Router over all C tokens
         unsigned* rc_layer = W.route_cnt ? (W.route_cnt + (size_t) ip * N_EXP) : nullptr;
@@ -480,12 +486,14 @@ void InklingEngine::launch_card_prefill_chunk(int c, int pos0, int C, const floa
             const float* sub_w = pf.top_w + (size_t) off * TOP_K;
             const int8_t* sub_xq = pf.xq + (size_t) off * N_EMB;
             const float* sub_xd = pf.xd + (size_t) off * (N_EMB / 32);
+            const int* sub_xsum = need_xsum_gu ? (pf.xsum + (size_t) off * (N_EMB / 32)) : nullptr;
 
             if (sub > 1) {
                 moe_group_pairs(sub_ids, sub, W.moe_exp_cnt, W.moe_exp_pairs, st);
             }
             moe_gate_up(L.gate_up_exps, sub_ids, sub_xq, sub_xd, nullptr, pf.moe_gu, sub, st,
-                        sub > 1 ? W.moe_exp_cnt : nullptr, sub > 1 ? W.moe_exp_pairs : nullptr);
+                        sub > 1 ? W.moe_exp_cnt : nullptr, sub > 1 ? W.moe_exp_pairs : nullptr,
+                        nullptr, nullptr, sub_xsum);
             moe_situ_quant(pf.moe_gu, L.ffs, sub, hp.situ_beta, hp.situ_linear_beta,
                            pf.moe_hq, pf.moe_hd, pf.moe_hsum, st);
             moe_down_accum(L.down_exps, sub_ids, sub_w, pf.moe_hq, pf.moe_hd, pf.moe_hsum,

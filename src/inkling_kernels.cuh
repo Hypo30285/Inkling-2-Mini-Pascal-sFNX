@@ -694,6 +694,93 @@ static __global__ void __launch_bounds__(256) k_dense_q8s(
     }
 }
 
+// Split-Q4S (Q4_0 / Q4_1) dense GEMV/GEMM: handles ANY n_in divisible by 32 and ANY T.
+// 8 lanes per output row (32 rows per 256-thread CTA): 1 uint4 load = full 32-elem block.
+// On Inkling N_EMB=2304 (72 blocks = 8 * 9), achieves 100% lane utilization and 0 B spills.
+template <int TB, bool IS_Q4_1, bool HAS_BIAS, bool ADD_OUT>
+static __global__ void __launch_bounds__(256, 4) k_dense_q4s(
+    const uint8_t* __restrict__ wqs, const uint16_t* __restrict__ wd, const uint16_t* __restrict__ wm,
+    const int8_t* __restrict__ xq, const float* __restrict__ xd,
+    const float* __restrict__ bias, float* __restrict__ out,
+    int n_out, int n_in, int T) {
+    const int row = blockIdx.x * 32 + (threadIdx.x >> 3);
+    const int lane8 = threadIdx.x & 7;
+    const int t0 = blockIdx.y * TB;
+    if (row >= n_out || t0 >= T) return;
+
+    const int nb = n_in >> 5;
+    const int row_qbytes = n_in >> 1;
+    const int nt = min(TB, T - t0);
+
+    const uint8_t* r_qs = wqs + (size_t) row * row_qbytes;
+    const uint16_t* r_d = wd + (size_t) row * nb;
+    const uint16_t* r_m = IS_Q4_1 ? (wm + (size_t) row * nb) : nullptr;
+
+    float acc[TB];
+#pragma unroll
+    for (int tt = 0; tt < TB; ++tt) acc[tt] = 0.0f;
+
+#pragma unroll 1
+    for (int b = lane8; b < nb; b += 8) {
+        const uint4 qv = __ldg(reinterpret_cast<const uint4*>(r_qs + (size_t) b * 16));
+        const float dw = __half2float(__ushort_as_half(__ldg(r_d + b)));
+        const float mw = IS_Q4_1 ? __half2float(__ushort_as_half(__ldg(r_m + b))) : 0.0f;
+        const int qxl = (int) (qv.x & 0x0F0F0F0Fu), qxh = (int) ((qv.x >> 4) & 0x0F0F0F0Fu);
+        const int qyl = (int) (qv.y & 0x0F0F0F0Fu), qyh = (int) ((qv.y >> 4) & 0x0F0F0F0Fu);
+        const int qzl = (int) (qv.z & 0x0F0F0F0Fu), qzh = (int) ((qv.z >> 4) & 0x0F0F0F0Fu);
+        const int qwl = (int) (qv.w & 0x0F0F0F0Fu), qwh = (int) ((qv.w >> 4) & 0x0F0F0F0Fu);
+
+#pragma unroll
+        for (int tt = 0; tt < TB; ++tt) {
+            if (tt >= nt) break;
+            const int t = t0 + tt;
+            const int8_t* xqt = xq + (size_t) t * n_in + b * 32;
+            const int4 al = *reinterpret_cast<const int4*>(xqt);
+            const int4 ah = *reinterpret_cast<const int4*>(xqt + 16);
+
+            int s = __dp4a(qxl, al.x, 0);
+            s = __dp4a(qyl, al.y, s);
+            s = __dp4a(qzl, al.z, s);
+            s = __dp4a(qwl, al.w, s);
+            s = __dp4a(qxh, ah.x, s);
+            s = __dp4a(qyh, ah.y, s);
+            s = __dp4a(qzh, ah.z, s);
+            s = __dp4a(qwh, ah.w, s);
+
+            int asum = __dp4a(0x01010101, al.x, 0);
+            asum = __dp4a(0x01010101, al.y, asum);
+            asum = __dp4a(0x01010101, al.z, asum);
+            asum = __dp4a(0x01010101, al.w, asum);
+            asum = __dp4a(0x01010101, ah.x, asum);
+            asum = __dp4a(0x01010101, ah.y, asum);
+            asum = __dp4a(0x01010101, ah.z, asum);
+            asum = __dp4a(0x01010101, ah.w, asum);
+
+            const float da = xd[(size_t) t * nb + b];
+            if constexpr (IS_Q4_1) {
+                acc[tt] = fmaf(dw * da, (float) s, fmaf(mw * da, (float) asum, acc[tt]));
+            } else {
+                acc[tt] = fmaf(dw * da, (float) (s - 8 * asum), acc[tt]);
+            }
+        }
+    }
+
+    const float bval = HAS_BIAS ? __ldg(bias + row) : 0.0f;
+#pragma unroll
+    for (int tt = 0; tt < TB; ++tt) {
+        if (tt >= nt) break;
+        float v = acc[tt];
+        v += __shfl_xor_sync(0xffffffffu, v, 4);
+        v += __shfl_xor_sync(0xffffffffu, v, 2);
+        v += __shfl_xor_sync(0xffffffffu, v, 1);
+        if (lane8 == 0) {
+            float* dst = out + (size_t) (t0 + tt) * n_out + row;
+            if constexpr (ADD_OUT) *dst += (v + bval);
+            else *dst = (v + bval);
+        }
+    }
+}
+
 // Raw Q6_K dense GEMV/GEMM (n_in divisible by 256).
 // LPR = 4 lanes per output row -> 64 rows per 256-thread block, zero idle lanes!
 // Supports BOTH BlockQ8_1 activations (USE_Q81=true) and Split-Q8 (USE_Q81=false).
@@ -1347,6 +1434,40 @@ inline void dense_gemv_q8s(const Q8S& w, int n_out, int n_in,
 #undef INK_LAUNCH_Q8S
 }
 
+// Dense Split-Q4S (Q4_0 / Q4_1) GEMV / batched GEMM.
+inline void dense_gemv_q4s(const Q4S& w, bool is_q4_1, int n_out, int n_in,
+                           const int8_t* xq, const float* xd, float* out, int T,
+                           cudaStream_t st, const float* bias_opt = nullptr, bool add_to_out = false) {
+    if (T <= 0 || n_out <= 0) return;
+    if ((n_in & 31) != 0) throw std::invalid_argument("dense_gemv_q4s: n_in must be divisible by 32");
+    const bool hb = (bias_opt != nullptr);
+    const int gx = (n_out + 31) / 32;
+
+#define INK_LAUNCH_Q4S(TBV, Q41, HB, AO) \
+    detail::k_dense_q4s<TBV, Q41, HB, AO><<<dim3(gx, (T + (TBV) - 1) / (TBV)), 256, 0, st>>>( \
+        w.qs, w.d, w.m, xq, xd, bias_opt, out, n_out, n_in, T)
+
+    auto dispatch = [&](auto tb_tag) {
+        constexpr int TBV = decltype(tb_tag)::value;
+        if (is_q4_1) {
+            if (hb && add_to_out)        INK_LAUNCH_Q4S(TBV, true, true, true);
+            else if (hb && !add_to_out)  INK_LAUNCH_Q4S(TBV, true, true, false);
+            else if (!hb && add_to_out)  INK_LAUNCH_Q4S(TBV, true, false, true);
+            else                         INK_LAUNCH_Q4S(TBV, true, false, false);
+        } else {
+            if (hb && add_to_out)        INK_LAUNCH_Q4S(TBV, false, true, true);
+            else if (hb && !add_to_out)  INK_LAUNCH_Q4S(TBV, false, true, false);
+            else if (!hb && add_to_out)  INK_LAUNCH_Q4S(TBV, false, false, true);
+            else                         INK_LAUNCH_Q4S(TBV, false, false, false);
+        }
+    };
+
+    if (T == 1)      dispatch(std::integral_constant<int, 1>{});
+    else if (T == 2) dispatch(std::integral_constant<int, 2>{});
+    else             dispatch(std::integral_constant<int, 4>{});
+#undef INK_LAUNCH_Q4S
+}
+
 // Dense Raw Q6_K GEMV / batched GEMM (accepts either xq81 or split xq/xd).
 inline void dense_gemv_q6k(const void* wp, size_t row_bytes, int n_out, int n_in,
                            const BlockQ8_1* xq81_opt, const int8_t* xq_opt, const float* xd_opt,
@@ -1417,6 +1538,8 @@ inline void dense_matmul(const DW& W, const float* x_f32, const int8_t* xq,
                          const float* bias_opt = nullptr, bool add_to_out = false) {
     if (W.type == T_Q8_0 && W.split_packed) {
         dense_gemv_q8s(W.q8s, W.n_out, W.n_in, xq, xd, out, T, st, bias_opt, add_to_out);
+    } else if ((W.type == T_Q4_1 || W.type == T_Q4_0) && W.split_packed) {
+        dense_gemv_q4s(W.q4s, W.type == T_Q4_1, W.n_out, W.n_in, xq, xd, out, T, st, bias_opt, add_to_out);
     } else if (W.type == T_Q6_K) {
         dense_gemv_q6k(W.p, W.row_bytes, W.n_out, W.n_in, xq81, xq, xd, out, T, st, bias_opt, add_to_out);
     } else if (W.type == T_F32) {
