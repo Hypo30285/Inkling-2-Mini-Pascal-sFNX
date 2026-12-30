@@ -1,6 +1,6 @@
 # Pure-Pascal (`sm_61`) Architecture & Speed v2 Optimization Deep Dive
 
-This document details the pure-Pascal (`sm_61`, `0` Tensor Cores, `0` `sm_70+`, `0` `AVX2/FMA3/BMI2`) kernel architecture of **`Inkling-2-Mini-Pascal-sFNX`** (`pascal-v1.3`) and the hardware-measured speedups across **Stages 0–4B** plus the **`pascal-v1.3` DMA, FP64 Loop Accuracy, Kraken Wave 2, Adaptive Speculation, Prefix Cache, Variable-Loop & Temperature Adaptation** upgrades.
+This document details the pure-Pascal (`sm_61`, `0` Tensor Cores, `0` `sm_70+`, `0` `AVX2/FMA3/BMI2`) kernel architecture of **`Inkling-2-Mini-Pascal-sFNX`** (`pascal-v1.4`) and the hardware-measured speedups across **Stages 0–4B** plus the **`pascal-v1.3`/`v1.4` DMA, FP64 Loop Accuracy, Kraken Wave 2 Loop-Aware Quantization, Adaptive Speculation, Multi-Slot Prefix Pool, Concurrent SSE Streaming, Skills/MCP, Variable-Loop & Temperature Adaptation** upgrades.
 
 ---
 
@@ -93,3 +93,17 @@ On `2× 8 GB` cards (`GTX 1070`, `GTX 1080`, `Quadro P4000`), `sfnx-inkling2-pas
 8. **Entropy-Driven `DynTemp` & Long-Loop `ThinkLoopGuard` (`src/sampler.hpp`, `src/main_server.cpp`, `front/server.py`):**
    - `compute_dyntemp()` maps base-1.0 `double` Shannon entropy normalized against `H_ref = ln(min(k, 64))` (identical scale across Target Top-128 and `DSpark` Top-64) into `T_eff = max(0, T - range) + (max_t - min_t) * u^exp`, preserving exact Leviathan/Chen rejection sampling (`mc_err = 0.0016` over `200K` trials) and zero-copy greedy answers (`ans_temp = 0.0`).
    - `ThinkLoopGuard` combines an **`O(1)` full-trace 12-gram cycle index** (`INK_THINK_LOOP_WINDOW=8192`, `INK_THINK_LOOP_BOOST=0.25`, `INK_THINK_LOOP_BURST=32`, `INK_THINK_LOOP_MAX_BURSTS=3`) catching `300–8,192`-token verbatim cycles with a **rolling 4-gram novelty-collapse guard** (`INK_THINK_NOVELTY_BLOCK=512`, `INK_THINK_NOVELTY_GRACE=1024`, `INK_THINK_NOVELTY_MIN=0.28`, `INK_THINK_NOVELTY_BLOCKS=2`) that leaves productive deep derivations untouched (`~0.55–0.85` novelty) while firing a `+0.25` escape burst and cleanly triggering `force_close_think()` if a paraphrased overthinking spiral fails to recover novelty.
+
+---
+
+## 7. `pascal-v1.4` Serving, Tooling, Skills, MCP & Loop-Aware Quantization (`159/159` Unit Tests)
+
+1. **Concurrent Multi-Request SSE Queue + Async `req_id` Cancel + 4-Slot KV-Safe LRU Prefix Pool (`front/server.py`, `src/engine.hpp`, `src/main_server.cpp`):**
+   - `RequestScheduler` queues concurrent `/v1/chat/completions` requests in bounded FIFO order (`--max-queued=16`), emits SSE `: queued position=N` keep-alive comments every `2s` so reverse proxies and coding agents never time out, returns HTTP `429` when full, and propagates client disconnects immediately to an async C++ stdin reader thread (`{"cmd":"cancel","req_id":...}`) that aborts generation mid-step.
+   - `PrefixLruPool` (`INK_PREFIX_SLOTS=4`) stores up to 4 SWA-validated KV + `ShortConv` + `DSpark` prefix checkpoints and calls `invalidate_after(write_pos)` before every prefill/decode write so diverged client branches are invalidated while shared system/tool prefixes (`pos <= write_pos`) remain bit-exact and reusable across interleaved sessions.
+2. **OpenAI `tool_choice`, Parallel Tool-Call JSON Repair, Read-Only Skills Runtime & `inkling-pascal` MCP Bridge (`front/tokenizer_inkling.py`, `front/skills.py`, `mcp/inkling_mcp.py`):**
+   - Implements full OpenAI `tool_choice` (`"auto"`, `"none"`, `"required"`, and named `{"type":"function","function":{"name":...}}`) plus parallel tool-call extraction with tolerant balanced-brace & trailing-comma JSON repair.
+   - Adds opt-in sandboxed read-only local skills (`pascal_driver_audit`, `vram_fit_calc`, `python_ast_check`, `workspace_search`) over `GET /api/skills` + `POST /api/skills/exec` (`use_builtin_skills: true`) and a zero-dependency stdio MCP bridge (`mcp/inkling_mcp.py`) exposing `inkling_ask`, `inkling_code_review`, `inkling_status`, and `inkling_skills`.
+3. **Loop-Aware Pascal `sm_61` Quantization (`tools/quantize_pascal.sh` `--only pf-opt | pf-q4_1 | pf-all`):**
+   - Because Inkling-2-Mini runs `[6, 18) × 3`, those 12 core layers account for **36 of 48 virtual layers (`75%` of total forward depth)**. `--only pf-opt` derives `inkling-2-mini-PF-P6000-Optimum.gguf` (`18.61 GiB`, `6.13 BPW`) from Kraken Wave 2 `PF-Q8_0` with `blk.6..17` at `Q6_K`/`Q8_0`, `1×` edge layers `blk.0..5,18..23` at `Q4_K`/`Q4_1`, `output.weight` at `Q8_0` (`VHead6p2` active), and all 478 norms/routers/loop controllers in `F32`.
+   - `--only pf-q4_1` builds repaired `inkling-2-mini-PF-Q4_1.gguf` (`14.99 GiB`, `4.94 BPW`), fixing the legacy `17.13 GiB` `F32 lm_head` -> `Q8_0` (`-2.14 GiB` VRAM, re-enabling lossless `VHead6p2` on Dual P6000 and Dual GTX 1080 Ti) while auditing all `704/704` tensors (`0` `BF16`/`F16`/`IQ*`/`Q3_K`/`Q5_K`).

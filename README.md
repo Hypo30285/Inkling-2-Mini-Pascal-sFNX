@@ -157,17 +157,18 @@ Launch_Inkling_Studio.bat
 
 ## GP104 & GP102 Hardware Presets (`serve/*.json`)
 
-All **12** presets use portable relative `models/Inkling-2-Mini/...` paths, bind to **`http://127.0.0.1:8098`** (never colliding with `Q4R` on `:8099`), and ship with `pascal-v1.3` defaults (`dspark_p_cum=0.45`, `min_drafts=1`, `dspark_w1_vram="auto"`, `dspark_graphs=true`, `vhead_6p2=true`, `dspark_fasthead=0`):
+All **13** presets use portable relative `models/Inkling-2-Mini/...` paths, bind to **`http://127.0.0.1:8098`** (never colliding with `Q4R` on `:8099`), and ship with `pascal-v1.4` defaults (`dspark_p_cum=0.45`, `min_drafts=1`, `dspark_w1_vram="auto"`, `dspark_graphs=true`, `vhead_6p2=true`, `dspark_fasthead=0`):
 
 | Preset ID (`serve/<id>.json`) | Target Pascal Hardware | Model File | `NCARD` | Context / KV | Residency Mode |
 | :--- | :--- | :--- | :---: | :---: | :--- |
+| **`2xp6000-pf-opt`** *(Loop-Aware Kraken Wave 2)* | `2× Quadro P6000 / P40` (`48 GB`) | `PF-P6000-Optimum` (`18.61 GiB`) | `2` | `262K` / `FP16` | `100% VRAM` (`blk.6..17` `Q6_K/Q8_0`, edges `Q4_K/Q4_1`, `VHead6p2`) |
 | **`2xp6000-opt`** *(Default)* | `2× Quadro P6000 / P40` (`48 GB`) | `P6000-Optimum` (`19.62 GiB`) | `2` | `262K` / `FP16` | `100% VRAM` (`~14.5 GiB/card`) |
 | **`2xp6000-q4_1`** | `2× Quadro P6000 / P40` (`48 GB`) | `GP104-Q4_1` (`14.98 GiB`) | `2` | `262K` / `FP16` | `100% VRAM` (`~10.2 GiB` free/card) |
-| **`2xp6000-pf-q4_1`** *(Kraken Wave 2)* | `2× Quadro P6000 / P40` (`48 GB`) | `PF-Q4_1` (`17.13 GiB`) | `2` | `262K` / `FP16` | `100% VRAM` (native `Split-Q4_1` `dp4a`) |
+| **`2xp6000-pf-q4_1`** *(Kraken Wave 2)* | `2× Quadro P6000 / P40` (`48 GB`) | `PF-Q4_1` (`14.99 GiB` v2 / `17.13` v1) | `2` | `262K` / `FP16` | `100% VRAM` (`Split-Q4_1` + `VHead6p2` on v2) |
 | **`2xp6000-pf-q8_0`** *(Kraken Wave 2)* | `2× Quadro P6000 / P40` (`48 GB`) | `PF-Q8_0` (`25.91 GiB`) | `2` | `131K` / `FP16` | `100% VRAM` (`FP64` I-Matrix + `DoRA`) |
 | **`2xp6000-q8_0`** | `2× Quadro P6000 / P40` (`48 GB`) | `Pure Q8_0` (`25.91 GiB`) | `2` | `131K` / `FP16` | `100% VRAM` (`~17.4 GiB/card`) |
 | **`2x1080ti-q4_1`** | `2× GTX 1080 Ti / Titan Xp` (`22–24 GB`) | `GP104-Q4_1` (`14.98 GiB`) | `2` | `64K` / `KV8` | `100% VRAM` (`>=1.93 GiB` free, **`nvdriver`**) |
-| **`2x1080ti-pf-q4_1`** *(Kraken Wave 2)* | `2× GTX 1080 Ti / Titan Xp` (`22–24 GB`) | `PF-Q4_1` (`17.13 GiB`) | `2` | `64K` / `KV8` | `100% VRAM` (native `Split-Q4_1`, **`nvdriver`**) |
+| **`2x1080ti-pf-q4_1`** *(Kraken Wave 2)* | `2× GTX 1080 Ti / Titan Xp` (`22–24 GB`) | `PF-Q4_1` (`14.99 GiB` v2 / `17.13` v1) | `2` | `64K` / `KV8` | `100% VRAM` (`VHead6p2` on v2, **`nvdriver`**) |
 | **`4x8gb-gp104-q4_1`** | `4× 8 GB` GP104 (`1070 / 1080 / P4000`) | `GP104-Q4_1` (`14.98 GiB`) | `4` | `64K` / `FP16` | `100% VRAM` (`~4.7 GiB/card`, **`nvdriver`**) |
 | **`2x8gb-gp104-q4_0`** | `2× 8 GB` GP104 (`1070 / 1080 / P4000`) | `GP104-Q4_0` (`14.52 GiB`) | `2` | `32K` / `KV8` | `CLOCK ExpertCache` (`87%` VRAM, host `w1`) |
 | **`2xp5000-q8_0`** | `2× Quadro P5000` (`32 GB`) | `Pure Q8_0` (`25.91 GiB`) | `2` | `32K` / `KV8` | `100% VRAM` (`>=1.47 GiB` free) |
@@ -194,6 +195,10 @@ All **12** presets use portable relative `models/Inkling-2-Mini/...` paths, bind
   3. **Native `sm_61` `Split-Q4_1`/`Q4_0` Dense & MoE `gate_up_exps` Support (`src/inkling_kernels.cuh`, `src/inkling_moe.cuh`):** Full native `sm_61 __dp4a` kernels for Kraken Wave 2 Tier-3 `inkling-2-mini-PF-Q4_1.gguf` (`max_err <= 9.59e-6` vs CPU `double` reference).
   4. **Zero-Cost 4-Gram Suffix Lookup Cascade + EMA Adaptive `DSpark` Horizon + SWA-Safe Multi-Turn Prefix Cache (`src/suffix_ngram.hpp`, `src/engine.cu`, `src/main_server.cpp`):** `< 2 µs` exact 4-gram history speculation ahead of `DSpark` (lossless Dirac `q`), EMA adaptive block-horizon sizing (`2..8`), and exact SWA-validated KV + `ShortConv` + `DSpark` prefix reuse across turns (`0.00e+00` restore error).
   5. **Runtime Variable Loop Depth (`--loop-passes 1..6`), Temperature Adaptation & Long-Loop Guard (`src/model.cpp`, `src/sampler.hpp`, `front/server.py`):** Dynamic `inkling2_loop.loop.count` (`24..84` virtual layers) + `--loop-passes` / `INK_LOOP_PASSES` override; **Entropy-Driven `DynTemp`** (`dyntemp_range` / `dyntemp_exp`, identical `H_ref = ln(min(k,64))` across Target & `DSpark`) + **Long-Loop `ThinkLoopGuard`** (`O(1)` full-trace `8192`-tok 12-gram cycle index + rolling `512`-tok 4-gram novelty-collapse detector after `1024`-tok grace -> `+0.25` escape burst -> automatic `force_close_think()` on unescaped spirals).
+- **`pascal-v1.4` Multi-Request Streaming, Tooling, Skills, MCP & Loop-Aware Quantization Suite:**
+  1. **Concurrent Multi-Request SSE Queue + Async `req_id` Cancel + 4-Slot KV-Safe LRU Prefix Pool (`front/server.py`, `src/engine.hpp`, `src/main_server.cpp`):** Bounded FIFO scheduler (`--max-queued`, HTTP `429` backpressure, SSE `: queued` keep-alive heartbeats, immediate client-disconnect cancel to C++ backend) paired with a 4-slot KV-safe `PrefixLruPool` (`invalidate_after(write_pos)` keeps shared system/tool prefixes bit-exact across interleaved clients).
+  2. **OpenAI `tool_choice` + Parallel Tool-Call JSON Repair + Read-Only Skills Runtime + `inkling-pascal` MCP Bridge (`front/tokenizer_inkling.py`, `front/skills.py`, `mcp/inkling_mcp.py`):** Supports `tool_choice` (`auto`/`none`/`required`/named function), multi-tool extraction with trailing-comma/balanced-brace repair, opt-in sandboxed read-only skills (`GET /api/skills`, `POST /api/skills/exec`, `use_builtin_skills: true`), and a zero-dependency stdio MCP server (`inkling_ask`, `inkling_code_review`, `inkling_status`, `inkling_skills`).
+  3. **Loop-Aware `PF-P6000-Optimum` (`18.61 GiB`) & Repaired `PF-Q4_1 v2` (`14.99 GiB`, `VHead6p2`) Quantization Recipes (`tools/quantize_pascal.sh`):** Builds `704/704` Pascal-audited GGUFs from Kraken Wave 2 `PF-Q8_0` — protecting the `3×` looped core (`blk.6..17`, `75%` of virtual depth) at `Q6_K/Q8_0` while keeping `1×` edge layers at `Q4_K/Q4_1`, and repairing legacy `PF-Q4_1` `F32 lm_head` -> `Q8_0` (`-2.14 GiB` VRAM, re-enabling lossless `VHead6p2`).
 - **Zero-Blocker Multi-GPU Ring (`256 MiB` BAR1 Safe):** Early `< 4 MiB` ring allocation works cleanly on `256 MiB` BAR1 GP104/GP102 cards, with live `probe_ring_buffers()` choosing `BAR1_P2P` (`nvdriver` / Quadro) or automatic L2-coherent `HOST_UVA` fallback (`sm61_membar_sys()`).
 
 <br clear="left"/>
@@ -235,17 +240,17 @@ All benchmarks ran on an HP Z420 (`Intel Xeon E5-2697 v2` `12C/24T` Ivy Bridge-E
 | **`GP104-Q4_0`** (`14.52 GiB`) | `F32=478, Q4_0=24, Q4_K=24, Q8_0=178` | `64/64 (100%)` | `64/64 (100%)` | `0.9966–0.9996` | `PASS` |
 | **`Q6_K`** (`21.68 GiB`) | `F32` norms + `Q6_K` / `Q8_0` | `64/64 (100%)` | `64/64 (100%)` | `0.9958–0.9986` | `PASS` |
 
-### 4. Static Hardware & Hygiene Gates (`pascal-v1.3` · CUDA `12.9.86` · Both `INK_NCARD=2` and `INK_NCARD=1`)
+### 4. Static Hardware & Hygiene Gates (`pascal-v1.4` · CUDA `12.9.86` · Both `INK_NCARD=2` and `INK_NCARD=1`)
 
 - **`make sass-check`:** `.target sm_61` ONLY · `mma = 0` · `f16x2/sm70_ops = 0` · `dp4a = 14,412` (`NCARD=2`) · `0` `--use_fast_math` · `0 B` stack / `0` spills · `max_regs <= 64` · `max_smem <= 48 KB`.
 - **`make isa-check`:** `banned_host_isa = 0` (`AVX2/FMA3/BMI2/AVX-512`) across `bin/sfnx-inkling`, `bin/ink_run`, `bin/sfnx-inkling-1gpu`, and `bin/inkling-studio`.
-- **Automated Test Suites:** `bin/unit_tests` (**`158/158`** PASS incl. DMA guard, FP64 loop cascade, coin-flip tie-breaker, Split-`Q4_1`/`Q4_0`, 4-gram Suffix + adaptive horizon, SWA prefix cache, 3× loop-core CLOCK + multi-CTA cold DMA, variable `loop_passes`, `DynTemp` + `ThinkLoopGuard`, and `28/28` `VHead6p2`), `front/tokenizer_inkling.py --self-test` (`6/6`), `front/server.py --self-test` (`8/8`), `bin/inkling-studio --self-test` (`7/7`), `gui/inkling_studio.py --self-test` (`6/6`), `bench/coding_eval_v1.py --self-test` (`20/20`).
+- **Automated Test Suites:** `bin/unit_tests` (**`159/159`** PASS incl. DMA guard, FP64 loop cascade, coin-flip tie-breaker, Split-`Q4_1`/`Q4_0`, 4-gram Suffix + adaptive horizon, SWA prefix cache, 4-slot KV-safe `PrefixLruPool`, 3× loop-core CLOCK + multi-CTA cold DMA, variable `loop_passes`, `DynTemp` + `ThinkLoopGuard`, and `28/28` `VHead6p2`), `front/tokenizer_inkling.py --self-test` (`7/7`), `front/skills.py --self-test` (`5/5`), `mcp/inkling_mcp.py --self-test` (`3/3`), `front/server.py --self-test` (`12/12`), `bin/inkling-studio --self-test` (`7/7`), `gui/inkling_studio.py --self-test` (`6/6`), `bench/coding_eval_v1.py --self-test` (`20/20`).
 
 ---
 
 ## Inkling 2 Pascal Studio GUIs (Native GTK3 · Tkinter · Browser)
 
-All three Studio interfaces share live per-GPU VRAM/Temp/Watt telemetry, Pascal driver & `nvdriver` status badges, **12-preset** mode switching (including Kraken Wave 2 `PF-Q4_1` and `PF-Q8_0`), and every engine knob under **⚙️ Advanced Settings** (`model`, `DSpark`, `block_size`, `p_min`, `p_cum_min`, `min_drafts`, `markov_w1` VRAM mode, `DSpark` CUDA graphs, `VHead 6+2`, `max_ctx`, `KV8`, split Think/Answer temperature, thinking budget, `NCARD`, P2P transport, `CLOCK ExpertCache` sizing, and live VRAM Fit Meter) — with **zero Electron and zero Node.js**.
+All three Studio interfaces share live per-GPU VRAM/Temp/Watt telemetry, Pascal driver & `nvdriver` status badges, **13-preset** mode switching (including Kraken Wave 2 Loop-Aware `PF-P6000-Optimum`, `PF-Q4_1`, and `PF-Q8_0`), live prefix/suffix/loop-guard telemetry, structured tool-call cards, and every engine knob under **⚙️ Advanced Settings** (`model`, `DSpark`, `block_size`, `p_min`, `p_cum_min`, `min_drafts`, `markov_w1` VRAM mode, `DSpark` CUDA graphs, `VHead 6+2`, `4-Gram Suffix`, `Adaptive Horizon`, `Prefix Cache`, `loop_passes 1..6`, `max_ctx`, `KV8`, split Think/Answer temperature, `DynTemp`, `Long-Loop Guard`, thinking budget, `NCARD`, P2P transport, `CLOCK ExpertCache` sizing, and live VRAM Fit Meter) — with **zero Electron and zero Node.js**.
 
 ---
 
@@ -257,14 +262,16 @@ All three Studio interfaces share live per-GPU VRAM/Temp/Watt telemetry, Pascal 
 
 | Method & Path | Purpose & Compatibility |
 | :--- | :--- |
-| **`POST /v1/chat/completions`** | Standard OpenAI Chat Completions — SSE streaming (`stream: true`) & non-streaming, OpenAI `tools` / `tool_calls`, `reasoning_content` + `reasoning_effort` (`none..max`, `auto`, or float `0.0..0.99`), `think_temperature` / `answer_temperature`, `dyntemp_range` / `dyntemp_exp`, `think_loop_boost` / `think_loop_window` / `think_novelty_min`, `thinking_budget_tokens`, `top_p`, `top_k`, `min_p`, penalties, `stop`, `seed`, plus `usage` & `timings` (`prefix_reused`, `suffix_accepted`, `think_loop_bursts`, `think_novelty_bursts`, `long_loop_closed`) |
+| **`POST /v1/chat/completions`** | Standard OpenAI Chat Completions — concurrent FIFO SSE streaming (`: queued` heartbeats, HTTP `429` backpressure, client-disconnect cancel) & non-streaming, OpenAI `tools` / `tool_choice` (`auto`/`none`/`required`/named) / parallel `tool_calls` (with JSON repair) / `use_builtin_skills`, `reasoning_content` + `reasoning_effort`, `think_temperature` / `answer_temperature`, `dyntemp_range` / `dyntemp_exp`, `think_loop_boost` / `think_loop_window` / `think_novelty_min`, `thinking_budget_tokens`, `top_p`, `top_k`, `min_p`, penalties, `stop`, `seed`, plus `usage` & `timings` (`prefix_reused`, `suffix_accepted`, `think_loop_bursts`, `think_novelty_bursts`, `long_loop_closed`) |
 | **`GET /v1/models`** | Standard OpenAI model discovery list (active model ID, `max_context`, supported `effort_levels`) |
-| **`GET /health`** | Live readiness JSON (loaded model, `max_context`, `BAR1_P2P`/`HOST_UVA` transport, Pascal driver audit, per-GPU VRAM/Temp/Watts, last timings) |
-| **`GET /metrics`** | **Prometheus** scrape endpoint (`inkling_decode_tokens_per_second`, `inkling_dspark_acceptance_rate`, per-GPU VRAM/Temp/Watts); append `?format=json` for JSON telemetry |
+| **`GET /health`** | Live readiness JSON (loaded model, `max_context`, `BAR1_P2P`/`HOST_UVA` transport, `queue` depth stats, Pascal driver audit, per-GPU VRAM/Temp/Watts, last timings) |
+| **`GET /metrics`** | **Prometheus** scrape endpoint (`inkling_decode_tokens_per_second`, `inkling_dspark_acceptance_rate`, `inkling_queue_depth`, `inkling_requests_active`, `inkling_requests_cancelled_total`, per-GPU VRAM/Temp/Watts); append `?format=json` for JSON telemetry |
 | **`GET /api/driver-check`** | Live Pascal `sm_61` + `nvdriver` + CUDA `< 13.0` audit JSON |
-| **`GET /api/presets`** & **`GET /api/config`** | Enumerate all 12 `serve/*.json` hardware presets and active engine config |
+| **`GET /api/skills`** & **`POST /api/skills/exec`** | Enumerate and invoke opt-in read-only local skills (`pascal_driver_audit`, `vram_fit_calc`, `python_ast_check`, `workspace_search`) |
+| **`GET /api/presets`** & **`GET /api/config`** | Enumerate all 13 `serve/*.json` hardware presets and active engine config |
 | **`POST /api/mode`** | Programmatic preset switcher / custom config applier / clean server stop (`{"profile":"2x1080ti-q4_1"}` or `{"action":"stop"}`) |
 | **`GET /` · `GET /dossier`** | Built-in Browser Studio UI & Interactive HTML Engineering Dossier (charts, VRAM calculator, 20-problem eval explorer) |
+| **`mcp/inkling_mcp.py`** *(Stdio MCP Bridge)* | Zero-dependency JSON-RPC 2.0 MCP server exposing `inkling_ask`, `inkling_code_review`, `inkling_status`, and `inkling_skills` over `http://127.0.0.1:8098` |
 
 > **Drop-In Client & Coding-Agent Compatibility:** Point any OpenAI-compatible client (**OpenAI Python/JS SDK**, **OpenCode**, **Cline**, **Roo Code**, **Continue.dev**, **Aider**, **Hermes Agent**, **Open WebUI**, **LiteLLM**, **LangChain**) at **`http://127.0.0.1:8098/v1`** with any non-empty API key (e.g., `local`, unless `--api-key` is configured). *(Note: uses standard OpenAI Chat Completions `/v1/chat/completions` + `/v1/models`; Anthropic `/v1/messages` and legacy `/v1/completions` are not exposed directly.)*
 
@@ -308,9 +315,11 @@ curl -s http://127.0.0.1:8098/metrics
 make sass-check isa-check
 make -C gui isa-check test
 python3 front/tokenizer_inkling.py --self-test models/Inkling-2-Mini/Inkling-2-Mini-P6000-Optimum.gguf
-python3 front/server.py --self-test
+python3 front/skills.py --self-test
+python3 mcp/inkling_mcp.py --self-test
+python3 -m front.server --self-test
 python3 gui/inkling_studio.py --self-test
-bash -n install.sh serve/inkling_ctl.sh && ./install.sh --check-only
+bash -n install.sh serve/inkling_ctl.sh tools/quantize_pascal.sh && ./install.sh --check-only
 ```
 
 ---

@@ -471,7 +471,7 @@
         <div class="hero-meta">
           <strong>Date:</strong> December 30, 2026 &nbsp;·&nbsp;
           <strong>Owner:</strong> Tom (<code>Hypo30285</code> / <code>Beer-Gut-Boomer</code>) &nbsp;·&nbsp;
-          <strong>Release:</strong> <code>pascal-v1.3</code> (CUDA <code>12.9.86</code>) &nbsp;·&nbsp;
+          <strong>Release:</strong> <code>pascal-v1.4</code> (CUDA <code>12.9.86</code>) &nbsp;·&nbsp;
           <strong>Workstation:</strong> HP Z420 (Xeon E5-2697 v2 12C/24T Ivy Bridge, 128 GiB DDR3-1866 ECC <code>EDAC CE=0</code>, Dual Quadro P6000 24 GB)
         </div>
         <div class="link-bar">
@@ -498,9 +498,9 @@
             <div class="kpi-sub"><strong>96.25 tok/s</strong> med (<strong>120.3</strong> pk) · <strong>+48.8%</strong> vs v1.1</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Pure Pascal sm_61 Static Gate (v1.3)</div>
+            <div class="kpi-label">Pure Pascal sm_61 Static Gate (v1.4)</div>
             <div class="kpi-val cyan">14,412 dp4a</div>
-            <div class="kpi-sub"><code>0</code> HMMA/FP16x2 · <code>0 B</code> spills · <code>0</code> fast_math · <strong>158/158</strong> tests</div>
+            <div class="kpi-sub"><code>0</code> HMMA/FP16x2 · <code>0 B</code> spills · <code>0</code> fast_math · <strong>159/159</strong> tests</div>
           </div>
         </div>
       </div>
@@ -732,18 +732,18 @@
             </tr>
             <tr>
               <td class="num">#10d</td>
-              <td><strong><code>pascal-v1.3</code> (Dec 30 · 12 Atomic Commits):</strong> Multi-slab bulk-pin DMA + <code>MemAvailable</code> guard, zero <code>--use_fast_math</code> + <code>FP64</code> 3-pass loop reductions &amp; coin-flip tie-breaker, native <code>Split-Q4_1/Q4_0</code> (Kraken Wave 2, 12 presets), 4-gram Suffix + EMA horizon, SWA prefix cache, 3× loop-core CLOCK + multi-CTA cold DMA, <code>--loop-passes 1..6</code>, <code>DynTemp</code> + <code>O(1)</code> full-trace long-cycle &amp; 4-gram novelty <code>ThinkLoopGuard</code></td>
+              <td><strong><code>pascal-v1.3</code> / <code>v1.4</code> (Dec 30 · 17 Atomic Commits):</strong> Bulk-pin DMA + <code>MemAvailable</code> guard, zero <code>--use_fast_math</code> + <code>FP64</code> 3-pass loop reductions &amp; coin-flip tie-breaker, native <code>Split-Q4_1/Q4_0</code> + loop-aware <code>PF-P6000-Optimum</code> (<code>18.61 GiB</code>) &amp; repaired <code>PF-Q4_1 v2</code> (<code>14.99 GiB</code>, <code>VHead6p2</code>, 13 presets), 4-gram Suffix + EMA horizon, 4-slot KV-safe <code>PrefixLruPool</code>, 3× loop-core CLOCK + multi-CTA cold DMA, <code>--loop-passes 1..6</code>, <code>DynTemp</code> + <code>O(1)</code> long-cycle &amp; novelty <code>ThinkLoopGuard</code>, concurrent FIFO SSE scheduler + cancel, OpenAI <code>tool_choice</code> + skills + <code>inkling-pascal</code> MCP bridge</td>
               <td><span class="badge info">Queued (GPUs busy)</span></td>
               <td><span class="badge info">Queued</span></td>
               <td class="num">—</td>
               <td class="num">—</td>
-              <td><strong>CUDA 12.9.86: 158/158</strong> unit tests, <code>dp4a=14,412</code>, <code>0</code> spills, <code>0</code> fast_math, <code>0</code> banned ISA, GTK3 <code>7/7</code>, Tk <code>6/6</code>, Server <code>8/8</code></td>
+              <td><strong>CUDA 12.9.86: 159/159</strong> unit tests, <code>dp4a=14,412</code>, <code>0</code> spills, <code>0</code> fast_math, <code>0</code> banned ISA, GTK3 <code>7/7</code>, Tk <code>6/6</code>, Server <code>12/12</code>, Tok <code>7/7</code>, Skills <code>5/5</code>, MCP <code>3/3</code></td>
             </tr>
           </tbody>
         </table>
       </div>
       <details>
-        <summary>Show Locked Production Method Card (pascal-v1.3)</summary>
+        <summary>Show Locked Production Method Card (pascal-v1.4)</summary>
         <div class="tbl-wrap" style="margin-top:10px">
           <table>
             <tbody>
@@ -802,13 +802,13 @@
       </div>
       <div class="callout">
         <h3>🔍 Transparent Post-Mortem: Why <code>DSpark FASTHEAD</code> Clustering Was Ruled Out (DevVault <code>mistake_id=30</code>)</h3>
-        <p style="margin:0">Spherical k-means clustering (<code>K=128..384</code>) on <code>output.weight</code> was implemented and empirically benchmarked for <code>DSpark</code>. Despite passing <code>28/28</code> lossless <code>VHead6p2</code> unit tests, enabling <code>FASTHEAD</code> inside <code>DSpark</code> collapsed <code>dspark_acc</code> from <strong>61.0% down to 17.7%–28.0%</strong> (<code>104.3 → 56.2–63.2 tok/s</code>). Unlike <code>Q4R</code>'s <code>DFlash2</code>, <code>DSpark</code> adds an RNN <code>markov_w2</code> shift <em>after</em> <code>output.weight @ h</code>, shifting winning tokens outside <code>output.weight</code> clusters. Defaulted <strong><code>dspark_fasthead = 0</code></strong> and <strong><code>vhead_6p2 = true</code></strong> across all 12 presets and all 3 Studio GUIs.</p>
+        <p style="margin:0">Spherical k-means clustering (<code>K=128..384</code>) on <code>output.weight</code> was implemented and empirically benchmarked for <code>DSpark</code>. Despite passing <code>28/28</code> lossless <code>VHead6p2</code> unit tests, enabling <code>FASTHEAD</code> inside <code>DSpark</code> collapsed <code>dspark_acc</code> from <strong>61.0% down to 17.7%–28.0%</strong> (<code>104.3 → 56.2–63.2 tok/s</code>). Unlike <code>Q4R</code>'s <code>DFlash2</code>, <code>DSpark</code> adds an RNN <code>markov_w2</code> shift <em>after</em> <code>output.weight @ h</code>, shifting winning tokens outside <code>output.weight</code> clusters. Defaulted <strong><code>dspark_fasthead = 0</code></strong> and <strong><code>vhead_6p2 = true</code></strong> across all 13 presets and all 3 Studio GUIs.</p>
       </div>
     </section>
 
-    <!-- pascal-v1.3 Engineering Wave -->
+    <!-- pascal-v1.3 & v1.4 Engineering Waves -->
     <section id="v13" class="section">
-      <h2>🚀 <code>pascal-v1.3</code> Upgrades (December 30, 2026 · 12 Atomic Code Commits · <code>158/158</code> Unit Tests)</h2>
+      <h2>🚀 <code>pascal-v1.3</code> &amp; <code>pascal-v1.4</code> Upgrades (December 30, 2026 · 17 Atomic Code Commits · <code>159/159</code> Unit Tests)</h2>
       <div class="tbl-wrap">
         <table>
           <thead>
@@ -822,7 +822,11 @@
             <tr><td class="num"><code>4baa52e</code></td><td><strong>SWA-Safe Multi-Turn Prefix Cache:</strong> Exact circular-SWA non-overwrite guard + KV, <code>ShortConv</code> (<code>0.00e+00</code> restore error), and <code>DSpark</code> state reuse across turns.</td><td><code>155/155</code> PASS · <code>0.00e+00</code> err</td></tr>
             <tr><td class="num"><code>30f5632</code></td><td><strong>3× Loop-Core CLOCK Priority + Multi-CTA Parallel Cold UVA DMA:</strong> <code>blk.6..17</code> weighted <code>3×</code> (<code>ref=3→2→1→0</code>) + CUDA-Graph-safe 2-stage parallel cold DMA across up to 32 SMs.</td><td><code>156/156</code> PASS · <code>4/4</code> core kept · <code>0</code> byte errs</td></tr>
             <tr><td class="num"><code>ca11d70</code></td><td><strong>Runtime Variable Loop Passes (<code>--loop-passes 1..6</code>):</strong> Dynamic <code>inkling2_loop.loop.count</code> (<code>24..84</code> virtual layers) with dynamic KV/<code>ShortConv</code> sizing &amp; <code>DSpark</code> tap validation.</td><td><code>157/157</code> PASS · <code>NCARD=1 &amp; 2</code></td></tr>
-            <tr><td class="num"><code>63701ed</code><br><code>1874c56</code></td><td><strong>Temperature Adaptation &amp; Long-Loop Guard (<code>DynTemp</code> + <code>ThinkLoopGuard</code>):</strong> Shared <code>ln(min(k,64))</code> entropy scaling across Target &amp; <code>DSpark</code> + <code>O(1)</code> full-trace <code>8192</code>-tok 12-gram long-cycle detector + rolling <code>512</code>-tok 4-gram novelty-collapse guard (<code>+0.25</code> escape burst → clean <code>force_close_think()</code>).</td><td><strong><code>158/158</code> PASS</strong> · 200K MC <code>err=0.0016</code> · <code>long600=1</code> · <code>spiral=1</code></td></tr>
+            <tr><td class="num"><code>63701ed</code><br><code>1874c56</code></td><td><strong>Temperature Adaptation &amp; Long-Loop Guard (<code>DynTemp</code> + <code>ThinkLoopGuard</code>):</strong> Shared <code>ln(min(k,64))</code> entropy scaling across Target &amp; <code>DSpark</code> + <code>O(1)</code> full-trace <code>8192</code>-tok 12-gram long-cycle detector + rolling <code>512</code>-tok 4-gram novelty-collapse guard (<code>+0.25</code> escape burst → clean <code>force_close_think()</code>).</td><td><code>158/158</code> PASS · 200K MC <code>err=0.0016</code> · <code>long600=1</code> · <code>spiral=1</code></td></tr>
+            <tr><td class="num"><code>79ba8c2</code></td><td><strong>Studio GUI v1.4 Parity (GTK3 + Tkinter + Browser):</strong> Exposed <code>DynTemp</code>, Long-Loop Guard, variable <code>loop_passes</code>, suffix/prefix toggles, live timings, and structured tool-call cards across all 3 GUIs.</td><td>GTK3 <code>7/7</code> · Tk <code>6/6</code> · Browser JS OK · <code>banned_isa=0</code></td></tr>
+            <tr><td class="num"><code>a35125d</code></td><td><strong>Concurrent Multi-Request SSE Scheduler, Async Cancel &amp; 4-Slot <code>PrefixLruPool</code>:</strong> Bounded FIFO SSE queue (<code>: queued</code> heartbeats, HTTP <code>429</code>, immediate C++ <code>req_id</code> cancel) + 4-slot KV-safe LRU prefix pool (<code>invalidate_after(write_pos)</code>).</td><td><strong><code>159/159</code> PASS</strong> · Server <code>9/9</code> · <code>0 B</code> spills</td></tr>
+            <tr><td class="num"><code>5838c44</code></td><td><strong>OpenAI <code>tool_choice</code>, Parallel Tool-Call JSON Repair, Read-Only Skills &amp; <code>inkling-pascal</code> MCP:</strong> Full <code>tool_choice</code> support, tolerant JSON repair, <code>/api/skills</code> runtime, and zero-dep stdio MCP bridge (<code>mcp/inkling_mcp.py</code>).</td><td>Tok <code>7/7</code> · Skills <code>5/5</code> · MCP <code>3/3</code> · Server <code>12/12</code></td></tr>
+            <tr><td class="num"><code>8f9327a</code></td><td><strong>Loop-Aware <code>PF-P6000-Optimum</code> (<code>18.61 GiB</code>) &amp; Repaired <code>PF-Q4_1 v2</code> (<code>14.99 GiB</code>, <code>VHead6p2</code>):</strong> Protects <code>3×</code> looped core <code>blk.6..17</code> at <code>Q6_K/Q8_0</code>, repairs legacy <code>F32 lm_head → Q8_0</code> (<code>-2.14 GiB</code>), adds 13th preset <code>2xp6000-pf-opt</code> &amp; strict <code>704/704</code> per-layer audit.</td><td><code>704/704</code> dry-run &amp; audit OK · 13 presets · All GUIs &amp; Server PASS</td></tr>
           </tbody>
         </table>
       </div>
@@ -838,13 +842,14 @@
             <tr><th>Method &amp; Path</th><th>Purpose &amp; Standard Support</th></tr>
           </thead>
           <tbody>
-            <tr><td class="num">POST /v1/chat/completions</td><td>OpenAI Chat Completions — SSE streaming &amp; non-streaming, OpenAI <code>tools</code>/<code>tool_calls</code>, <code>reasoning_content</code>, <code>reasoning_effort</code> (<code>none..max</code>/<code>auto</code>), split <code>think_temperature</code>/<code>answer_temperature</code>, <code>dyntemp_range</code>/<code>dyntemp_exp</code>, <code>think_loop_boost</code>, <code>thinking_budget_tokens</code>, <code>usage</code>, <code>timings</code> (<code>prefix_reused</code>, <code>suffix_accepted</code>, <code>think_loop_bursts</code>)</td></tr>
+            <tr><td class="num">POST /v1/chat/completions</td><td>OpenAI Chat Completions — concurrent FIFO SSE streaming (<code>: queued</code> heartbeats, HTTP <code>429</code>, cancel) &amp; non-streaming, OpenAI <code>tools</code>/<code>tool_choice</code>/parallel <code>tool_calls</code> (JSON repair)/<code>use_builtin_skills</code>, <code>reasoning_content</code>, <code>reasoning_effort</code>, split <code>think_temperature</code>/<code>answer_temperature</code>, <code>dyntemp_range</code>/<code>dyntemp_exp</code>, <code>think_loop_boost</code>, <code>thinking_budget_tokens</code>, <code>usage</code>, <code>timings</code></td></tr>
             <tr><td class="num">GET /v1/models</td><td>Standard OpenAI model discovery list (<code>id</code>, <code>max_context</code>, <code>effort_levels</code>)</td></tr>
-            <tr><td class="num">GET /health</td><td>Live readiness JSON (loaded model, <code>max_context</code>, <code>BAR1_P2P</code>/<code>HOST_UVA</code>, Pascal driver audit, per-GPU VRAM/Temp/Watts)</td></tr>
-            <tr><td class="num">GET /metrics</td><td>Prometheus scrape endpoint (append <code>?format=json</code> for JSON telemetry)</td></tr>
-            <tr><td class="num">GET /api/{driver-check,presets,config}</td><td>Live Pascal driver audit, preset catalog, and active engine config</td></tr>
+            <tr><td class="num">GET /health</td><td>Live readiness JSON (loaded model, <code>max_context</code>, <code>BAR1_P2P</code>/<code>HOST_UVA</code>, <code>queue</code> stats, Pascal driver audit, per-GPU VRAM/Temp/Watts)</td></tr>
+            <tr><td class="num">GET /metrics</td><td>Prometheus scrape endpoint incl. queue/cancel gauges (append <code>?format=json</code> for JSON telemetry)</td></tr>
+            <tr><td class="num">GET /api/skills &nbsp;·&nbsp; POST /api/skills/exec</td><td>Opt-in read-only local skills catalog &amp; executor (<code>pascal_driver_audit</code>, <code>vram_fit_calc</code>, <code>python_ast_check</code>, <code>workspace_search</code>)</td></tr>
+            <tr><td class="num">GET /api/{driver-check,presets,config}</td><td>Live Pascal driver audit, 13-preset catalog, and active engine config</td></tr>
             <tr><td class="num">POST /api/mode</td><td>Programmatic preset switching, custom profile apply, or clean server stop</td></tr>
-            <tr><td class="num">GET / &nbsp;·&nbsp; GET /dossier</td><td>Built-in Browser Studio UI &amp; this Interactive Engineering Dossier</td></tr>
+            <tr><td class="num">GET / &nbsp;·&nbsp; GET /dossier &nbsp;·&nbsp; mcp/inkling_mcp.py</td><td>Browser Studio UI, this Interactive Engineering Dossier, and zero-dep stdio MCP bridge (<code>inkling_ask</code>, <code>inkling_code_review</code>, <code>inkling_status</code>, <code>inkling_skills</code>)</td></tr>
           </tbody>
         </table>
       </div>
@@ -881,22 +886,22 @@ print(resp.choices[0].message.content)</pre>
           </tbody>
         </table>
       </div>
-      <h3>Production Pure-Pascal Binaries (<code>pascal-v1.3</code> · CUDA <code>12.9.86</code> · <code>sm_61</code> Only · Zero <code>--use_fast_math</code>)</h3>
+      <h3>Production Pure-Pascal Binaries (<code>pascal-v1.4</code> · CUDA <code>12.9.86</code> · <code>sm_61</code> Only · Zero <code>--use_fast_math</code>)</h3>
       <div class="tbl-wrap">
         <table>
           <thead><tr><th>Binary</th><th>Role</th><th>Static Audit</th><th>SHA-256</th></tr></thead>
           <tbody>
-            <tr><td class="num">bin/sfnx-inkling</td><td><code>INK_NCARD=2</code> Engine</td><td><code>sm_61</code>, <code>dp4a=14,412</code>, <code>0</code> spills, <code>0</code> AVX2/FMA/BMI2</td><td><code>ee834dde4e9507fb861b977e8737569f03576119e68ab60a1f21929cecb44cd2</code></td></tr>
-            <tr><td class="num">bin/sfnx-inkling-1gpu</td><td><code>INK_NCARD=1</code> Engine</td><td><code>sm_61</code>, <code>0</code> spills, <code>0</code> AVX2/FMA/BMI2</td><td><code>cc6cfda6b86578344ac279e0cd068c5de89d41a18b66ab9261521ad1db97f97c</code></td></tr>
-            <tr><td class="num">bin/ink_run</td><td><code>INK_NCARD=2</code> CLI</td><td><code>sm_61</code>, <code>dp4a=14,412</code>, <code>0</code> AVX2/FMA/BMI2</td><td><code>c14580f6f79fce5e4f83968a529c4d4148fe35b092752612c7a66b64dd98d29d</code></td></tr>
-            <tr><td class="num">bin/inkling-studio</td><td>GTK3 Studio (WCAG AAA, 12 presets)</td><td><code>0</code> Electron/Node, <code>0</code> AVX2/FMA/BMI2</td><td><code>1e2250853091b42b605db9422e432d1735ed86c685e9d71c3a973996f590d25a</code></td></tr>
+            <tr><td class="num">bin/sfnx-inkling</td><td><code>INK_NCARD=2</code> Engine</td><td><code>sm_61</code>, <code>dp4a=14,412</code>, <code>0</code> spills, <code>0</code> AVX2/FMA/BMI2</td><td><code>75daa32f820fa630b1aeb31cbb70360f9e324ddaa3af4b02e4edd3866d29b963</code></td></tr>
+            <tr><td class="num">bin/sfnx-inkling-1gpu</td><td><code>INK_NCARD=1</code> Engine</td><td><code>sm_61</code>, <code>0</code> spills, <code>0</code> AVX2/FMA/BMI2</td><td><code>9c1359ecfdedb56bae202462d43a24b0d2effacbbfebc0e91dda72edf68a9acf</code></td></tr>
+            <tr><td class="num">bin/ink_run</td><td><code>INK_NCARD=2</code> CLI</td><td><code>sm_61</code>, <code>dp4a=14,412</code>, <code>0</code> AVX2/FMA/BMI2</td><td><code>c82c3df4ff81978a853d890682d37f7b35d78d722f5e59dee088ad6cbbeaa2cd</code></td></tr>
+            <tr><td class="num">bin/inkling-studio</td><td>GTK3 Studio (WCAG AAA, 13 presets)</td><td><code>0</code> Electron/Node, <code>0</code> AVX2/FMA/BMI2</td><td><code>070aac30bd6cd695ce1195d78c61b6f0e5bc56a6a7fb32a22054cb8749e8f771</code></td></tr>
           </tbody>
         </table>
       </div>
     </section>
 
     <footer class="footer">
-      <strong>Inkling-2-Mini-Pascal-sFNX</strong> (<code>pascal-v1.3</code>) · Engine MIT License · Audited Pascal GGUFs derived from <code>thinkingmachines/Inkling-2-Mini</code> under Apache 2.0 · Zero external CDN dependencies.
+      <strong>Inkling-2-Mini-Pascal-sFNX</strong> (<code>pascal-v1.4</code>) · Engine MIT License · Audited Pascal GGUFs derived from <code>thinkingmachines/Inkling-2-Mini</code> under Apache 2.0 · Zero external CDN dependencies.
     </footer>
   </main>
 
@@ -1148,7 +1153,7 @@ hf download Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF \\
       }).catch(() => {});
     } else if (host.endsWith("github.io")) {
       pill.classList.add("online");
-      pill.textContent = "GitHub Pages · Verified pascal-v1.3";
+      pill.textContent = "GitHub Pages · Verified pascal-v1.4";
     }
   })();
   </script>
