@@ -242,7 +242,12 @@ private:
                                      bool capture_taps, bool skip_head = false);
     void launch_card_window(int c, int T, bool save_snaps, bool capture_taps, bool skip_head = false);
     void launch_card_prefill_chunk(int c, int pos0, int C, const float* host_emb, bool capture_taps);
+    void refine_coinflip_row_f64(int abs_row, std::vector<Cand>& cands,
+                                 const PenaltyRow* pen_opt = nullptr) const;
     void check_ring_errors() const;
+
+    bool coinflip_f64_enabled_ = true;
+    float coinflip_margin_ = 0.05f;
 };
 
 }  // namespace ink

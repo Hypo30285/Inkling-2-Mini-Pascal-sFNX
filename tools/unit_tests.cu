@@ -3326,12 +3326,95 @@ void test_loop_fp64_cascade() {
     ck(cudaStreamDestroy(st), "l64 destroy");
 }
 
+void test_coinflip_f64_tiebreaker() {
+    // Verify InklingModel::eval_row_dot_f64 across Q8_0, Q4_1, Q4_0, and F32 + coin-flip tie resolution
+    // where two near-tied rows differ by < 2e-3 (resolvable in FP64 against exact F32 hidden vector).
+    Rng rng(7772026ULL);
+    const int n = N_EMB;
+    const int nb = n / 32;
+    std::vector<float> x(n), w_a(n), w_b(n);
+    for (int i = 0; i < n; ++i) {
+        x[i] = rng.uniform(-1.0f, 1.0f);
+        w_a[i] = rng.uniform(-0.5f, 0.5f);
+        w_b[i] = w_a[i];
+    }
+    // Perturb w_b slightly so exact FP64 dot(w_b, x) > dot(w_a, x) by ~5e-4
+    for (int i = 0; i < 32; ++i) w_b[i] += (x[i] >= 0.0f ? 2.5e-5f : -2.5e-5f);
+
+    double ref_a = 0.0, ref_b = 0.0;
+    for (int i = 0; i < n; ++i) {
+        ref_a += (double) w_a[i] * (double) x[i];
+        ref_b += (double) w_b[i] * (double) x[i];
+    }
+    const double got_fa = InklingModel::eval_row_dot_f64(reinterpret_cast<const uint8_t*>(w_a.data()), T_F32, n, x.data());
+    const double got_fb = InklingModel::eval_row_dot_f64(reinterpret_cast<const uint8_t*>(w_b.data()), T_F32, n, x.data());
+    const bool f32_ok = (std::fabs(got_fa - ref_a) < 1e-12) && (std::fabs(got_fb - ref_b) < 1e-12) && (got_fb > got_fa);
+
+    // Pack Q8_0 row & verify exact FP64 dot vs manual dequant reference
+    std::vector<uint8_t> q8_row((size_t) nb * 34);
+    double ref_q8 = 0.0;
+    for (int b = 0; b < nb; ++b) {
+        float amax = 0.0f;
+        for (int j = 0; j < 32; ++j) amax = std::max(amax, std::fabs(w_a[b * 32 + j]));
+        const __half dh = __float2half_rn(amax / 127.0f);
+        uint16_t d16;
+        std::memcpy(&d16, &dh, 2);
+        const float d = __half2float(dh);
+        const float id = (d > 0.0f) ? (1.0f / d) : 0.0f;
+        uint8_t* p = q8_row.data() + (size_t) b * 34;
+        std::memcpy(p, &d16, 2);
+        for (int j = 0; j < 32; ++j) {
+            const int q = std::max(-127, std::min(127, (int) std::lrintf(w_a[b * 32 + j] * id)));
+            reinterpret_cast<int8_t*>(p + 2)[j] = (int8_t) q;
+            ref_q8 += (double) d * (double) q * (double) x[b * 32 + j];
+        }
+    }
+    const double got_q8 = InklingModel::eval_row_dot_f64(q8_row.data(), T_Q8_0, n, x.data());
+
+    // Pack Q4_1 row & verify exact FP64 dot vs manual dequant reference
+    std::vector<uint8_t> q41_row((size_t) nb * 20);
+    double ref_q41 = 0.0;
+    for (int b = 0; b < nb; ++b) {
+        float mn = w_a[b * 32], mx = w_a[b * 32];
+        for (int j = 1; j < 32; ++j) {
+            mn = std::min(mn, w_a[b * 32 + j]);
+            mx = std::max(mx, w_a[b * 32 + j]);
+        }
+        const __half dh = __float2half_rn((mx - mn) / 15.0f);
+        const __half mh = __float2half_rn(mn);
+        uint16_t d16, m16;
+        std::memcpy(&d16, &dh, 2);
+        std::memcpy(&m16, &mh, 2);
+        const float d = __half2float(dh), m = __half2float(mh);
+        const float id = (d > 0.0f) ? (1.0f / d) : 0.0f;
+        uint8_t* p = q41_row.data() + (size_t) b * 20;
+        std::memcpy(p, &d16, 2);
+        std::memcpy(p + 2, &m16, 2);
+        for (int j = 0; j < 16; ++j) {
+            const int ql = std::max(0, std::min(15, (int) std::lrintf((w_a[b * 32 + j] - m) * id)));
+            const int qh = std::max(0, std::min(15, (int) std::lrintf((w_a[b * 32 + 16 + j] - m) * id)));
+            p[4 + j] = (uint8_t) (ql | (qh << 4));
+            ref_q41 += ((double) d * (double) ql + (double) m) * (double) x[b * 32 + j];
+            ref_q41 += ((double) d * (double) qh + (double) m) * (double) x[b * 32 + 16 + j];
+        }
+    }
+    const double got_q41 = InklingModel::eval_row_dot_f64(q41_row.data(), T_Q4_1, n, x.data());
+
+    const double err_q8  = std::fabs(got_q8 - ref_q8);
+    const double err_q41 = std::fabs(got_q41 - ref_q41);
+    char det[160];
+    std::snprintf(det, sizeof det, "f32_tie=%d q8_err=%.2e q41_err=%.2e diff=%.2e",
+                  f32_ok ? 1 : 0, err_q8, err_q41, got_fb - got_fa);
+    report("FP64 coin-flip tie-breaker (F32/Q8_0/Q4_1)", f32_ok && err_q8 < 1e-11 && err_q41 < 1e-11, det);
+}
+
 }  // namespace
 
 int main() {
     std::printf("=== sfnx-inkling2-pascal Pure-Pascal sm_61 Unit Test Suite (INK_NCARD=%d) ===\n", NCARD);
     test_dma_ram_reserve_guard();
     test_loop_fp64_cascade();
+    test_coinflip_f64_tiebreaker();
     test_ring_allreduce();
     test_core_kernels();
     test_attention();

@@ -280,6 +280,13 @@ public:
     // Host-RAM token embedding lookup + tok_norm (0 MiB VRAM, supports Q8_0 and Q6_K)
     void embed_token(int token_id, float* out_normed) const;
 
+    // Exact FP64 dot product + softcap for one output.weight vocabulary row against F32 output_norm vector.
+    // Used by selective coin-flip logit tie-breaking on borderline candidates (< 20 us, 0 VRAM).
+    double lm_head_logit_f64(int token_id, const float* x_f32, float softcap) const;
+
+    // Standalone exact FP64 row dot product helper (supports Q8_0, Q6_K, Q4_1, Q4_0, F32).
+    static double eval_row_dot_f64(const uint8_t* row, uint32_t type, int n, const float* x_f32);
+
     const InklingHparams& hp() const { return hp_; }
     const Gguf& gguf() const { return g_; }
     const CardModel& card(int c) const { return cards_[(size_t) c]; }
@@ -294,6 +301,7 @@ private:
     std::string driver_info_;
     std::vector<CardModel> cards_;
     const Tensor* tok_embd_t_ = nullptr;
+    const Tensor* out_w_t_ = nullptr;
     std::vector<float> tok_norm_host_;  // [N_EMB] F32
 
     void setup_cards_and_rings(const ModelOpts& opts);

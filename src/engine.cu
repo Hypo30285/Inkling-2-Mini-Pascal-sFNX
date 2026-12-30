@@ -194,6 +194,12 @@ InklingEngine::InklingEngine(InklingModel& model, const EngineOpts& opts)
         }
     }
 
+    coinflip_f64_enabled_ = env_flag("INK_COINFLIP_F64", true);
+    if (const char* mv = std::getenv("INK_COINFLIP_MARGIN"); mv && *mv) {
+        const float m = std::strtof(mv, nullptr);
+        if (m > 0.0f && m < 10.0f) coinflip_margin_ = m;
+    }
+
     reset();
 }
 
@@ -688,9 +694,10 @@ void InklingEngine::launch_card_window(int c, int T, bool save_snaps, bool captu
     attn_res_mix(W.block_bank, n_blocks, W.cur, cm.output_res_query,
                  1, W.ffn_inp, T, st, hp.rms_eps, block_stride, block_stride);
     const bool use_6p2 = (cm.lm_head_6p2.hi != nullptr);
-    const bool need_f32_head = (!use_6p2 && cm.lm_head.type == T_F32);
     const bool need_q81_head = (!use_6p2 && cm.lm_head.type == T_Q6_K);
-    const bool need_norm_y   = (need_f32_head || capture_taps || debug_dump != nullptr);
+    // Always preserve exact F32 post-output_norm hidden vector in W.cur for DSpark tap 48,
+    // F32 lm_head, debug dumps, and selective FP64 coin-flip logit tie-breaking (< 1 us SMEM write).
+    const bool need_norm_y = true;
     rms_norm_quant(W.ffn_inp, cm.output_norm, need_norm_y ? W.cur : nullptr,
                    use_6p2 ? W.head_xq : W.xq,
                    use_6p2 ? W.head_xd : W.xd,
@@ -849,20 +856,25 @@ std::vector<int> InklingEngine::run_window_impl(const std::vector<int>& tokens,
 
     std::vector<int> greedy;
     if (!eff_skip_head) {
-        // Merge per-card argmax over unpadded vocab
+        // Merge per-card argmax over unpadded vocab; when NCARD > 1 and top-2 card winners are within
+        // coinflip_margin_, break the tie in exact FP64 against unquantized F32 output_norm W.cur.
         greedy.assign((size_t) T, 0);
         for (int t = 0; t < T; ++t) {
-            float best_v = cards_[0].host_best_val[t];
-            int best_i = cards_[0].host_best_idx[t];
-            for (int c = 1; c < NCARD; ++c) {
+            std::vector<Cand> card_best;
+            card_best.reserve((size_t) NCARD);
+            for (int c = 0; c < NCARD; ++c) {
                 const float v = cards_[(size_t) c].host_best_val[t];
                 const int idx = cards_[(size_t) c].host_best_idx[t];
-                if (v > best_v || (v == best_v && idx < best_i)) {
-                    best_v = v;
-                    best_i = idx;
-                }
+                if (idx >= 0 && std::isfinite(v)) card_best.push_back({v, idx});
             }
-            greedy[(size_t) t] = best_i;
+            std::sort(card_best.begin(), card_best.end(), [](const Cand& a, const Cand& b) {
+                return (a.val != b.val) ? (a.val > b.val) : (a.id < b.id);
+            });
+            if (coinflip_f64_enabled_ && card_best.size() >= 2 &&
+                (card_best[0].val - card_best[1].val) < coinflip_margin_) {
+                refine_coinflip_row_f64(t, card_best, nullptr);
+            }
+            greedy[(size_t) t] = card_best.empty() ? 0 : card_best[0].id;
         }
     }
 
@@ -939,6 +951,12 @@ void InklingEngine::warm_graphs() {
         for (int c = 0; c < NCARD; ++c) sts[(size_t) c] = cards_[(size_t) c].st;
         ds_->warm_graphs(m_, ds_states_, sts);
     }
+    coinflip_f64_enabled_ = env_flag("INK_COINFLIP_F64", true);
+    if (const char* mv = std::getenv("INK_COINFLIP_MARGIN"); mv && *mv) {
+        const float m = std::strtof(mv, nullptr);
+        if (m > 0.0f && m < 10.0f) coinflip_margin_ = m;
+    }
+
     reset();
 }
 
@@ -1081,8 +1099,55 @@ std::vector<std::vector<Cand>> InklingEngine::top_tokens(
             return (a.val != b.val) ? (a.val > b.val) : (a.id < b.id);
         });
         if ((int) dst.size() > INK_TOPK_N) dst.resize(INK_TOPK_N);
+        if (coinflip_f64_enabled_ && dst.size() >= 2 &&
+            (dst[0].val - dst[1].val) < coinflip_margin_) {
+            const PenaltyRow* pen_r = any_pen ? &pens[(size_t) r] : nullptr;
+            refine_coinflip_row_f64(row0 + r, dst, pen_r);
+        }
     }
     return out;
+}
+
+void InklingEngine::refine_coinflip_row_f64(int abs_row, std::vector<Cand>& cands,
+                                            const PenaltyRow* pen_opt) const {
+    if (cands.size() < 2 || abs_row < 0 || abs_row >= last_T_) return;
+    constexpr int kMaxRefine = 16;
+    const int n_ref = std::min<int>((int) cands.size(), kMaxRefine);
+
+    // Download the single 9 KiB exact F32 output_norm vector for abs_row from Card 0
+    std::vector<float> x_f32(N_EMB);
+    eck(cudaSetDevice(cards_[0].dev), "coinflip setdev");
+    eck(cudaMemcpy(x_f32.data(), cards_[0].cur + (size_t) abs_row * N_EMB,
+                   N_EMB * sizeof(float), cudaMemcpyDeviceToHost), "coinflip d2h cur");
+
+    const float cap = m_.hp().final_logit_softcap;
+    std::vector<std::pair<double, int>> refined;
+    refined.reserve((size_t) n_ref);
+    for (int i = 0; i < n_ref; ++i) {
+        const int tok = cands[(size_t) i].id;
+        double lv = m_.lm_head_logit_f64(tok, x_f32.data(), cap);
+        if (pen_opt != nullptr) {
+            for (size_t p = 0; p < pen_opt->tokens.size(); ++p) {
+                if (pen_opt->tokens[p] == tok && pen_opt->counts[p] > 0) {
+                    const double cnt = (double) pen_opt->counts[p];
+                    if (pen_opt->repeat != 1.0f) {
+                        const double rep = (double) pen_opt->repeat;
+                        lv = (lv > 0.0) ? (lv / rep) : (lv * rep);
+                    }
+                    lv -= (double) pen_opt->freq * cnt + (double) pen_opt->present;
+                    break;
+                }
+            }
+        }
+        refined.push_back({lv, tok});
+    }
+    std::sort(refined.begin(), refined.end(), [](const auto& a, const auto& b) {
+        return (a.first != b.first) ? (a.first > b.first) : (a.second < b.second);
+    });
+    for (int i = 0; i < n_ref; ++i) {
+        cands[(size_t) i].val = (float) refined[(size_t) i].first;
+        cands[(size_t) i].id  = refined[(size_t) i].second;
+    }
 }
 
 int InklingEngine::sample_row(int row, const SamplingParams& sp,
@@ -1092,17 +1157,21 @@ int InklingEngine::sample_row(int row, const SamplingParams& sp,
     }
     const bool neutral_pen = !has_penalties(sp);
     if (sp.temp <= 0.0f && neutral_pen && !last_skipped_head_) {
-        float best_v = cards_[0].host_best_val[row];
-        int best_i = cards_[0].host_best_idx[row];
-        for (int c = 1; c < NCARD; ++c) {
+        std::vector<Cand> card_best;
+        card_best.reserve((size_t) NCARD);
+        for (int c = 0; c < NCARD; ++c) {
             const float v = cards_[(size_t) c].host_best_val[row];
             const int idx = cards_[(size_t) c].host_best_idx[row];
-            if (v > best_v || (v == best_v && idx < best_i)) {
-                best_v = v;
-                best_i = idx;
-            }
+            if (idx >= 0 && std::isfinite(v)) card_best.push_back({v, idx});
         }
-        return best_i;
+        std::sort(card_best.begin(), card_best.end(), [](const Cand& a, const Cand& b) {
+            return (a.val != b.val) ? (a.val > b.val) : (a.id < b.id);
+        });
+        if (coinflip_f64_enabled_ && card_best.size() >= 2 &&
+            (card_best[0].val - card_best[1].val) < coinflip_margin_) {
+            refine_coinflip_row_f64(row, card_best, nullptr);
+        }
+        return card_best.empty() ? 0 : card_best[0].id;
     }
 
     std::vector<PenaltyRow> pens;

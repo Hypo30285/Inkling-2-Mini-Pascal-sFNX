@@ -989,8 +989,9 @@ InklingModel::InklingModel(const std::string& gguf_path, const ModelOpts& opts) 
     if (g_.has("tokenizer.ggml.eos_token_id"))
         hp_.eos_token_id = (int) g_.i("tokenizer.ggml.eos_token_id");
 
-    // Host-RAM token embeddings + tok_norm (0 MiB VRAM)
+    // Host-RAM token embeddings + tok_norm (0 MiB VRAM) + mmap output.weight handle for FP64 tie-breaks
     tok_embd_t_ = &g_.t("token_embd.weight");
+    out_w_t_ = &g_.t("output.weight");
     const Tensor& tn = g_.t("token_embd_norm.weight");
     if (tn.type != T_F32 || tn.ne[0] != N_EMB)
         throw std::runtime_error("model: invalid token_embd_norm.weight");
@@ -1038,6 +1039,91 @@ void InklingModel::embed_token(int token_id, float* out_normed) const {
     for (int i = 0; i < N_EMB; ++i) ss += (double) out_normed[i] * (double) out_normed[i];
     const float inv = 1.0f / std::sqrt((float) (ss / (double) N_EMB) + hp_.rms_eps);
     for (int i = 0; i < N_EMB; ++i) out_normed[i] = out_normed[i] * inv * tok_norm_host_[i];
+}
+
+double InklingModel::eval_row_dot_f64(const uint8_t* row, uint32_t type, int n, const float* x_f32) {
+    if (type == T_Q8_0) {
+        const int nb = n / 32;
+        double acc = 0.0;
+        for (int b = 0; b < nb; ++b) {
+            const uint8_t* p = row + (size_t) b * 34;
+            uint16_t d16;
+            std::memcpy(&d16, p, 2);
+            const double d = (double) f16_to_f32_host(d16);
+            const int8_t* qs = reinterpret_cast<const int8_t*>(p + 2);
+            double bs = 0.0;
+            for (int j = 0; j < 32; ++j) bs += (double) qs[j] * (double) x_f32[b * 32 + j];
+            acc += d * bs;
+        }
+        return acc;
+    }
+    if (type == T_F32) {
+        const float* w = reinterpret_cast<const float*>(row);
+        double acc = 0.0;
+        for (int i = 0; i < n; ++i) acc += (double) w[i] * (double) x_f32[i];
+        return acc;
+    }
+    if (type == T_Q4_1) {
+        const int nb = n / 32;
+        double acc = 0.0;
+        for (int b = 0; b < nb; ++b) {
+            const uint8_t* p = row + (size_t) b * 20;
+            uint16_t d16, m16;
+            std::memcpy(&d16, p, 2);
+            std::memcpy(&m16, p + 2, 2);
+            const double d = (double) f16_to_f32_host(d16);
+            const double m = (double) f16_to_f32_host(m16);
+            const uint8_t* qs = p + 4;
+            double ds = 0.0, xs = 0.0;
+            for (int j = 0; j < 16; ++j) {
+                const uint8_t byte = qs[j];
+                const double xl = (double) x_f32[b * 32 + j];
+                const double xh = (double) x_f32[b * 32 + 16 + j];
+                ds += (double) (byte & 0xFu) * xl + (double) (byte >> 4) * xh;
+                xs += xl + xh;
+            }
+            acc += d * ds + m * xs;
+        }
+        return acc;
+    }
+    if (type == T_Q4_0) {
+        const int nb = n / 32;
+        double acc = 0.0;
+        for (int b = 0; b < nb; ++b) {
+            const uint8_t* p = row + (size_t) b * 18;
+            uint16_t d16;
+            std::memcpy(&d16, p, 2);
+            const double d = (double) f16_to_f32_host(d16);
+            const uint8_t* qs = p + 2;
+            double bs = 0.0;
+            for (int j = 0; j < 16; ++j) {
+                const uint8_t byte = qs[j];
+                bs += (double) ((int) (byte & 0xFu) - 8) * (double) x_f32[b * 32 + j];
+                bs += (double) ((int) (byte >> 4) - 8) * (double) x_f32[b * 32 + 16 + j];
+            }
+            acc += d * bs;
+        }
+        return acc;
+    }
+    if (type == T_Q6_K) {
+        std::vector<float> tmp((size_t) n);
+        dequant_q6_k_row(row, tmp.data(), n);
+        double acc = 0.0;
+        for (int i = 0; i < n; ++i) acc += (double) tmp[(size_t) i] * (double) x_f32[i];
+        return acc;
+    }
+    throw std::runtime_error("model: eval_row_dot_f64 unsupported tensor type " + std::to_string(type));
+}
+
+double InklingModel::lm_head_logit_f64(int token_id, const float* x_f32, float softcap) const {
+    if (!out_w_t_ || token_id < 0 || token_id >= N_VOCAB_UNPAD) return -1e30;
+    const uint8_t* row = out_w_t_->data + (size_t) token_id * out_w_t_->row_bytes();
+    const double dot = eval_row_dot_f64(row, out_w_t_->type, N_EMB, x_f32);
+    if (softcap > 0.0f) {
+        const double cap = (double) softcap;
+        return cap * std::tanh(dot / cap);
+    }
+    return dot;
 }
 
 void InklingModel::setup_cards_and_rings(const ModelOpts& opts) {
