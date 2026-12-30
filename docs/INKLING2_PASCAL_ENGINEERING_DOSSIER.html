@@ -452,6 +452,7 @@
       <a href="#explorer">20-Problem Eval</a>
       <a href="#tracker">Eval Tracker</a>
       <a href="#architecture">Stages 0–4B</a>
+      <a href="#v13">v1.3 Upgrades</a>
       <a href="#endpoints">API Hooks</a>
       <a href="#checksums">SHA-256</a>
     </div>
@@ -468,9 +469,9 @@
       <div class="hero-body">
         <h1>⚡ Inkling-2-Mini Pure-Pascal (<code>sm_61</code>) sFNX + DSpark — Interactive Engineering Dossier</h1>
         <div class="hero-meta">
-          <strong>Date:</strong> December 14, 2026 &nbsp;·&nbsp;
+          <strong>Date:</strong> December 30, 2026 &nbsp;·&nbsp;
           <strong>Owner:</strong> Tom (<code>Hypo30285</code> / <code>Beer-Gut-Boomer</code>) &nbsp;·&nbsp;
-          <strong>Release:</strong> <code>pascal-v1.2</code> (Speed v2) &nbsp;·&nbsp;
+          <strong>Release:</strong> <code>pascal-v1.3</code> (CUDA <code>12.9.86</code>) &nbsp;·&nbsp;
           <strong>Workstation:</strong> HP Z420 (Xeon E5-2697 v2 12C/24T Ivy Bridge, 128 GiB DDR3-1866 ECC <code>EDAC CE=0</code>, Dual Quadro P6000 24 GB)
         </div>
         <div class="link-bar">
@@ -497,9 +498,9 @@
             <div class="kpi-sub"><strong>96.25 tok/s</strong> med (<strong>120.3</strong> pk) · <strong>+48.8%</strong> vs v1.1</div>
           </div>
           <div class="kpi">
-            <div class="kpi-label">Pure Pascal sm_61 Static Gate</div>
-            <div class="kpi-val cyan">7,284 dp4a</div>
-            <div class="kpi-sub"><code>0</code> HMMA/FP16x2 · <code>0 B</code> spills · <code>0</code> AVX2/FMA · <code>EDAC CE=0</code></div>
+            <div class="kpi-label">Pure Pascal sm_61 Static Gate (v1.3)</div>
+            <div class="kpi-val cyan">14,412 dp4a</div>
+            <div class="kpi-sub"><code>0</code> HMMA/FP16x2 · <code>0 B</code> spills · <code>0</code> fast_math · <strong>158/158</strong> tests</div>
           </div>
         </div>
       </div>
@@ -604,8 +605,10 @@
           <label for="p-quant">Audited Pascal GGUF Quant</label>
           <select id="p-quant">
             <option value="q4_1" selected>GP104-Q4_1 (14.98 GiB · Fastest · 95%→100%)</option>
+            <option value="pf_q4_1">Kraken Wave 2 PF-Q4_1 (17.13 GiB · FP64 I-Matrix + DoRA)</option>
             <option value="q4_0">GP104-Q4_0 (14.52 GiB · Tightest 8 GB GP104)</option>
             <option value="opt">P6000-Optimum (19.62 GiB · Balanced · 95%→100%)</option>
+            <option value="pf_q8_0">Kraken Wave 2 PF-Q8_0 (25.91 GiB · FP64 I-Matrix + DoRA Q8)</option>
             <option value="q8_0">Pure Q8_0 (25.91 GiB · 100% 1-Shot Lossless)</option>
           </select>
         </div>
@@ -727,19 +730,28 @@
               <td class="num"><strong>Q4_1 103.7 (145.9)</strong><br><strong>Opt 97.5 (117.8)</strong><br><strong>Q8_0 96.25 (120.3)</strong></td>
               <td><strong>145/145</strong> (2-GPU) &amp; <strong>136/136</strong> (1-GPU), <code>dp4a=7,284</code>, <code>0</code> spills, <code>0</code> banned ISA, <code>EDAC=0</code></td>
             </tr>
+            <tr>
+              <td class="num">#10d</td>
+              <td><strong><code>pascal-v1.3</code> (Dec 30 · 12 Atomic Commits):</strong> Multi-slab bulk-pin DMA + <code>MemAvailable</code> guard, zero <code>--use_fast_math</code> + <code>FP64</code> 3-pass loop reductions &amp; coin-flip tie-breaker, native <code>Split-Q4_1/Q4_0</code> (Kraken Wave 2, 12 presets), 4-gram Suffix + EMA horizon, SWA prefix cache, 3× loop-core CLOCK + multi-CTA cold DMA, <code>--loop-passes 1..6</code>, <code>DynTemp</code> + <code>O(1)</code> full-trace long-cycle &amp; 4-gram novelty <code>ThinkLoopGuard</code></td>
+              <td><span class="badge info">Queued (GPUs busy)</span></td>
+              <td><span class="badge info">Queued</span></td>
+              <td class="num">—</td>
+              <td class="num">—</td>
+              <td><strong>CUDA 12.9.86: 158/158</strong> unit tests, <code>dp4a=14,412</code>, <code>0</code> spills, <code>0</code> fast_math, <code>0</code> banned ISA, GTK3 <code>7/7</code>, Tk <code>6/6</code>, Server <code>8/8</code></td>
+            </tr>
           </tbody>
         </table>
       </div>
       <details>
-        <summary>Show Locked Production Method Card (pascal-v1.2)</summary>
+        <summary>Show Locked Production Method Card (pascal-v1.3)</summary>
         <div class="tbl-wrap" style="margin-top:10px">
           <table>
             <tbody>
-              <tr><th>Base Model</th><td><code>thinkingmachines/Inkling-2-Mini</code> (<code>inkling2_loop</code>, <code>N_EMB=2304</code>, 24 physical → 48 virtual layers via <code>[6,18)×3</code>, 128 top-8 experts, <code>FF=1152</code>, <code>SiTU</code>, <code>AttnRes</code>, <code>SCONV_K=4</code>, <code>200,058</code> unpadded vocab, <code>30.0</code> softcap)</td></tr>
-              <tr><th>Speculative Drafter</th><td><code>dspark-Inkling-2-Mini-Z420-Q8_0.gguf</code> (<code>386 MiB</code>, 3-layer TP=<code>NCARD</code>, taps <code>[5,23,41,48]</code>, 7-step RNN Markov head, auto-VRAM <code>markov_w1</code>, <code>p_cum=0.45</code>, <code>min_drafts=1</code>, <code>dspark_graphs=true</code>)</td></tr>
-              <tr><th>LM Head &amp; Sampling</th><td>Lossless <code>6+2</code> split-plane <code>VHead6p2</code> (<code>vhead_6p2=true</code>, <code>dspark_fasthead=0</code>), GPU Top-128 + sparse penalties (<code>k_topk_rows</code>, 30 regs), exact Leviathan/Chen stochastic <code>DSpark</code> acceptance</td></tr>
+              <tr><th>Base Model</th><td><code>thinkingmachines/Inkling-2-Mini</code> (<code>inkling2_loop</code>, <code>N_EMB=2304</code>, 24 physical → runtime <code>1..6</code> loop passes default <code>[6,18)×3 = 48</code> virtual layers, 128 top-8 experts, <code>FF=1152</code>, <code>SiTU</code>, <code>AttnRes</code>, <code>SCONV_K=4</code>, <code>200,058</code> unpadded vocab, <code>30.0</code> softcap)</td></tr>
+              <tr><th>Speculative Drafter</th><td>4-gram Suffix N-Gram cascade (<code>&lt;2 µs</code>, lossless Dirac <code>q</code>) + <code>dspark-Inkling-2-Mini-Z420-Q8_0.gguf</code> (<code>386 MiB</code>, 3-layer TP=<code>NCARD</code>, taps <code>[5,23,41,48]</code>, 7-step RNN Markov head, auto-VRAM <code>markov_w1</code>, <code>p_cum=0.45</code>, EMA adaptive horizon, <code>dspark_graphs=true</code>)</td></tr>
+              <tr><th>LM Head &amp; Sampling</th><td>Lossless <code>6+2</code> split-plane <code>VHead6p2</code> (<code>vhead_6p2=true</code>, <code>dspark_fasthead=0</code>), selective <code>FP64</code> coin-flip tie-breaker (<code>margin&lt;1e-3</code>), GPU Top-128 + sparse penalties, exact Leviathan/Chen acceptance, entropy <code>DynTemp</code> + 12-gram <code>ThinkLoopGuard</code></td></tr>
               <tr><th><code>coding_eval_v1</code> Recipe</th><td><code>reasoning_effort=medium</code>, <code>T_think=0.6</code>, <code>T_ans=0.0</code> (zero-copy greedy fast-path), <code>retry_think_T=0.9</code>, <code>top_p=0.95</code>, <code>top_k=0</code>, <code>presence_penalty=0.0</code>, <code>DRY=0.0</code>, <code>budget=24,576</code>, <code>max_tokens=32,768</code>, <code>seeds=42/43/44</code></td></tr>
-              <tr><th>Toolchain &amp; Flags</th><td>CUDA <code>12.8.93</code>, <code>-O3 --use_fast_math -gencode arch=compute_61,code=sm_61</code>, <code>-march=ivybridge -mtune=ivybridge -mavx -msse4.2 -mf16c -mno-avx2 -mno-fma</code></td></tr>
+              <tr><th>Toolchain &amp; Flags</th><td>CUDA <code>12.9.86</code>, <code>-O3 -gencode arch=compute_61,code=sm_61</code> (<strong>zero <code>--use_fast_math</code></strong>), <code>-march=ivybridge -mtune=ivybridge -mavx -msse4.2 -mf16c -mno-avx2 -mno-fma</code></td></tr>
               <tr><th>Thermals &amp; ECC</th><td>Dual Quadro P6000 <code>75–76°C</code>, <code>~81 W</code>/card, Xeon E5-2697 v2 <code>39–44°C</code>, <code>mc0/ce_count=0</code>, <code>mc1/ce_count=0</code></td></tr>
             </tbody>
           </table>
@@ -790,7 +802,29 @@
       </div>
       <div class="callout">
         <h3>🔍 Transparent Post-Mortem: Why <code>DSpark FASTHEAD</code> Clustering Was Ruled Out (DevVault <code>mistake_id=30</code>)</h3>
-        <p style="margin:0">Spherical k-means clustering (<code>K=128..384</code>) on <code>output.weight</code> was implemented and empirically benchmarked for <code>DSpark</code>. Despite passing <code>28/28</code> lossless <code>VHead6p2</code> unit tests, enabling <code>FASTHEAD</code> inside <code>DSpark</code> collapsed <code>dspark_acc</code> from <strong>61.0% down to 17.7%–28.0%</strong> (<code>104.3 → 56.2–63.2 tok/s</code>). Unlike <code>Q4R</code>'s <code>DFlash2</code>, <code>DSpark</code> adds an RNN <code>markov_w2</code> shift <em>after</em> <code>output.weight @ h</code>, shifting winning tokens outside <code>output.weight</code> clusters. Defaulted <strong><code>dspark_fasthead = 0</code></strong> and <strong><code>vhead_6p2 = true</code></strong> across all 9 presets and all 3 Studio GUIs.</p>
+        <p style="margin:0">Spherical k-means clustering (<code>K=128..384</code>) on <code>output.weight</code> was implemented and empirically benchmarked for <code>DSpark</code>. Despite passing <code>28/28</code> lossless <code>VHead6p2</code> unit tests, enabling <code>FASTHEAD</code> inside <code>DSpark</code> collapsed <code>dspark_acc</code> from <strong>61.0% down to 17.7%–28.0%</strong> (<code>104.3 → 56.2–63.2 tok/s</code>). Unlike <code>Q4R</code>'s <code>DFlash2</code>, <code>DSpark</code> adds an RNN <code>markov_w2</code> shift <em>after</em> <code>output.weight @ h</code>, shifting winning tokens outside <code>output.weight</code> clusters. Defaulted <strong><code>dspark_fasthead = 0</code></strong> and <strong><code>vhead_6p2 = true</code></strong> across all 12 presets and all 3 Studio GUIs.</p>
+      </div>
+    </section>
+
+    <!-- pascal-v1.3 Engineering Wave -->
+    <section id="v13" class="section">
+      <h2>🚀 <code>pascal-v1.3</code> Upgrades (December 30, 2026 · 12 Atomic Code Commits · <code>158/158</code> Unit Tests)</h2>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr><th>Commit</th><th>Subsystem &amp; Engineering Improvement</th><th>Verification Gate</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="num"><code>c967e37</code><br><code>b74565b</code></td><td><strong>Multi-Slab Bulk-Pin DMA + OS <code>MemAvailable</code> Reserve Guard:</strong> 4K-aligned slabs, coalesced async H2D uploads, and <code>8 GiB</code> RAM safety floor (<code>INK_PIN_RESERVE_GIB</code>).</td><td><code>147/147</code> PASS · <code>0 B</code> spills</td></tr>
+            <tr><td class="num"><code>5f63be9</code><br><code>1416c11</code></td><td><strong>Strict IEEE-754 + <code>FP64</code> Loop Reductions &amp; Selective Coin-Flip Tie-Breaker:</strong> Dropped <code>--use_fast_math</code>, upgraded 3-pass loop reductions to <code>double</code>, and added <code>FP64</code> logit tie-breaking when margin <code>&lt; 1e-3</code>.</td><td><code>149/149</code> PASS · <code>0 B</code> spills</td></tr>
+            <tr><td class="num"><code>63cb6b9</code><br><code>8296c22</code><br><code>9459540</code></td><td><strong>Native <code>Split-Q4_1/Q4_0</code> Dense + MoE Kernels &amp; Kraken Wave 2 Presets:</strong> Full <code>sm_61 __dp4a</code> support for <code>PF-Q4_1</code> / <code>PF-Q8_0</code> across 12 presets and all 3 Studio GUIs.</td><td><code>153/153</code> PASS · <code>max_err ≤ 9.59e-6</code> · GUIs <code>7/7</code>, <code>6/6</code>, <code>8/8</code></td></tr>
+            <tr><td class="num"><code>26468fa</code></td><td><strong>Zero-Cost 4-Gram Suffix N-Gram Cascade + EMA Adaptive Horizon:</strong> <code>&lt; 2 µs</code> exact history drafter (Dirac <code>q</code>) ahead of <code>DSpark</code> + acceptance-driven block-size scaling.</td><td><code>154/154</code> PASS · 200K MC <code>err=0.0015</code></td></tr>
+            <tr><td class="num"><code>4baa52e</code></td><td><strong>SWA-Safe Multi-Turn Prefix Cache:</strong> Exact circular-SWA non-overwrite guard + KV, <code>ShortConv</code> (<code>0.00e+00</code> restore error), and <code>DSpark</code> state reuse across turns.</td><td><code>155/155</code> PASS · <code>0.00e+00</code> err</td></tr>
+            <tr><td class="num"><code>30f5632</code></td><td><strong>3× Loop-Core CLOCK Priority + Multi-CTA Parallel Cold UVA DMA:</strong> <code>blk.6..17</code> weighted <code>3×</code> (<code>ref=3→2→1→0</code>) + CUDA-Graph-safe 2-stage parallel cold DMA across up to 32 SMs.</td><td><code>156/156</code> PASS · <code>4/4</code> core kept · <code>0</code> byte errs</td></tr>
+            <tr><td class="num"><code>ca11d70</code></td><td><strong>Runtime Variable Loop Passes (<code>--loop-passes 1..6</code>):</strong> Dynamic <code>inkling2_loop.loop.count</code> (<code>24..84</code> virtual layers) with dynamic KV/<code>ShortConv</code> sizing &amp; <code>DSpark</code> tap validation.</td><td><code>157/157</code> PASS · <code>NCARD=1 &amp; 2</code></td></tr>
+            <tr><td class="num"><code>63701ed</code><br><code>1874c56</code></td><td><strong>Temperature Adaptation &amp; Long-Loop Guard (<code>DynTemp</code> + <code>ThinkLoopGuard</code>):</strong> Shared <code>ln(min(k,64))</code> entropy scaling across Target &amp; <code>DSpark</code> + <code>O(1)</code> full-trace <code>8192</code>-tok 12-gram long-cycle detector + rolling <code>512</code>-tok 4-gram novelty-collapse guard (<code>+0.25</code> escape burst → clean <code>force_close_think()</code>).</td><td><strong><code>158/158</code> PASS</strong> · 200K MC <code>err=0.0016</code> · <code>long600=1</code> · <code>spiral=1</code></td></tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
@@ -804,7 +838,7 @@
             <tr><th>Method &amp; Path</th><th>Purpose &amp; Standard Support</th></tr>
           </thead>
           <tbody>
-            <tr><td class="num">POST /v1/chat/completions</td><td>OpenAI Chat Completions — SSE streaming &amp; non-streaming, OpenAI <code>tools</code>/<code>tool_calls</code>, <code>reasoning_content</code>, <code>reasoning_effort</code> (<code>none..max</code>/<code>auto</code>), split <code>think_temperature</code>/<code>answer_temperature</code>, <code>thinking_budget_tokens</code>, <code>usage</code>, <code>timings</code></td></tr>
+            <tr><td class="num">POST /v1/chat/completions</td><td>OpenAI Chat Completions — SSE streaming &amp; non-streaming, OpenAI <code>tools</code>/<code>tool_calls</code>, <code>reasoning_content</code>, <code>reasoning_effort</code> (<code>none..max</code>/<code>auto</code>), split <code>think_temperature</code>/<code>answer_temperature</code>, <code>dyntemp_range</code>/<code>dyntemp_exp</code>, <code>think_loop_boost</code>, <code>thinking_budget_tokens</code>, <code>usage</code>, <code>timings</code> (<code>prefix_reused</code>, <code>suffix_accepted</code>, <code>think_loop_bursts</code>)</td></tr>
             <tr><td class="num">GET /v1/models</td><td>Standard OpenAI model discovery list (<code>id</code>, <code>max_context</code>, <code>effort_levels</code>)</td></tr>
             <tr><td class="num">GET /health</td><td>Live readiness JSON (loaded model, <code>max_context</code>, <code>BAR1_P2P</code>/<code>HOST_UVA</code>, Pascal driver audit, per-GPU VRAM/Temp/Watts)</td></tr>
             <tr><td class="num">GET /metrics</td><td>Prometheus scrape endpoint (append <code>?format=json</code> for JSON telemetry)</td></tr>
@@ -838,6 +872,8 @@ print(resp.choices[0].message.content)</pre>
           <thead><tr><th>File</th><th>Size</th><th>Tensor Mix</th><th>Target GPUs</th><th>SHA-256</th></tr></thead>
           <tbody>
             <tr><td class="num">dspark-Inkling-2-Mini-Z420-Q8_0.gguf</td><td class="num">386 MiB</td><td>3-layer <code>Q8_0</code> + <code>F32</code></td><td><strong>Required for ALL setups</strong></td><td><code>88967b6b7cc558117d786204b95b712137eca6b77c0835cc18752b4b2cc0e236</code></td></tr>
+            <tr><td class="num">inkling-2-mini-PF-Q4_1.gguf</td><td class="num">17.13 GiB</td><td>Kraken Wave 2 <code>FP64</code> I-Matrix + <code>DoRA</code> (<code>Q4_1</code>/<code>Q8_0</code>/<code>F32</code>)</td><td>2× 1080 Ti (<code>nvdriver</code>), 2× P6000 (native <code>Split-Q4_1</code>)</td><td><code>00f11686c39bc15cd0db599bae86a26e534ee32596c85b45ad9fe265ea9e0283</code></td></tr>
+            <tr><td class="num">inkling-2-mini-PF-Q8_0.gguf</td><td class="num">25.91 GiB</td><td>Kraken Wave 2 <code>FP64</code> I-Matrix + <code>DoRA</code> (100% <code>Q8_0</code> + <code>F32</code>)</td><td>2× Quadro P6000, 2× P5000</td><td><code>a964797cbcb3b719c0834977c8dccff3a8b4046d30f8da9b092b1069d250bd1b</code></td></tr>
             <tr><td class="num">Inkling-2-Mini-Pascal-GP104-Q4_1.gguf</td><td class="num">14.98 GiB</td><td>24 <code>Q4_K</code> + 24 <code>Q4_1</code> + 178 <code>Q8_0</code> + 478 <code>F32</code></td><td>2× 1080 Ti (<code>nvdriver</code>), 4× 8GB, 2× P6000</td><td><code>a63d075af562e3926b68d5ca2c30bcc30046204a3c8149a8dbbb16051a791b06</code></td></tr>
             <tr><td class="num">Inkling-2-Mini-Pascal-GP104-Q4_0.gguf</td><td class="num">14.52 GiB</td><td>24 <code>Q4_K</code> + 24 <code>Q4_0</code> + 178 <code>Q8_0</code> + 478 <code>F32</code></td><td>2× 8 GB GP104, 1× P5000 16GB</td><td><code>d7dbd977094af031b8c1610146901d095efd9292ee1c21cf9623c2fc4d1fd37e</code></td></tr>
             <tr><td class="num">Inkling-2-Mini-P6000-Optimum.gguf</td><td class="num">19.62 GiB</td><td><code>Q8_0</code> attn/embd + <code>Q4_K</code>/<code>Q6_K</code> experts + <code>F32</code></td><td>2× or 1× Quadro P6000 / P40</td><td><code>7179f7f05bf0e1cc9eb4e4afef254937ac91aa3e77ada796dd15bbd8c825f326</code></td></tr>
@@ -845,22 +881,22 @@ print(resp.choices[0].message.content)</pre>
           </tbody>
         </table>
       </div>
-      <h3>Production Pure-Pascal Binaries (CUDA <code>12.8.93</code> · <code>sm_61</code> Only · Ivy Bridge Host ISA)</h3>
+      <h3>Production Pure-Pascal Binaries (<code>pascal-v1.3</code> · CUDA <code>12.9.86</code> · <code>sm_61</code> Only · Zero <code>--use_fast_math</code>)</h3>
       <div class="tbl-wrap">
         <table>
           <thead><tr><th>Binary</th><th>Role</th><th>Static Audit</th><th>SHA-256</th></tr></thead>
           <tbody>
-            <tr><td class="num">bin/sfnx-inkling</td><td><code>INK_NCARD=2</code> Engine</td><td><code>sm_61</code>, <code>dp4a=7,284</code>, <code>0</code> spills, <code>0</code> AVX2/FMA/BMI2</td><td><code>e80f99bd2f9419f2bb9ef5817dc3b77aa3f5b7971458e3f9a3efbb19b83d8f1f</code></td></tr>
-            <tr><td class="num">bin/sfnx-inkling-1gpu</td><td><code>INK_NCARD=1</code> Engine</td><td><code>sm_61</code>, <code>0</code> spills, <code>0</code> AVX2/FMA/BMI2</td><td><code>c25cf2bf3f76881967120e732789c61436d3b880650f011f42b9918929b7d441</code></td></tr>
-            <tr><td class="num">bin/ink_run</td><td><code>INK_NCARD=2</code> CLI</td><td><code>sm_61</code>, <code>dp4a=7,284</code>, <code>0</code> AVX2/FMA/BMI2</td><td><code>3ff5a6c525afe01092f3e7964339fafff3601bd49703f598bf5562425e6b7de8</code></td></tr>
-            <tr><td class="num">bin/inkling-studio</td><td>GTK3 Studio (WCAG AAA)</td><td><code>0</code> Electron/Node, <code>0</code> AVX2/FMA/BMI2</td><td><code>ac853ce675e5a16b0314b3adcbb5b6877ebbd213fe2f8328a67f7b8396abf730</code></td></tr>
+            <tr><td class="num">bin/sfnx-inkling</td><td><code>INK_NCARD=2</code> Engine</td><td><code>sm_61</code>, <code>dp4a=14,412</code>, <code>0</code> spills, <code>0</code> AVX2/FMA/BMI2</td><td><code>ee834dde4e9507fb861b977e8737569f03576119e68ab60a1f21929cecb44cd2</code></td></tr>
+            <tr><td class="num">bin/sfnx-inkling-1gpu</td><td><code>INK_NCARD=1</code> Engine</td><td><code>sm_61</code>, <code>0</code> spills, <code>0</code> AVX2/FMA/BMI2</td><td><code>cc6cfda6b86578344ac279e0cd068c5de89d41a18b66ab9261521ad1db97f97c</code></td></tr>
+            <tr><td class="num">bin/ink_run</td><td><code>INK_NCARD=2</code> CLI</td><td><code>sm_61</code>, <code>dp4a=14,412</code>, <code>0</code> AVX2/FMA/BMI2</td><td><code>c14580f6f79fce5e4f83968a529c4d4148fe35b092752612c7a66b64dd98d29d</code></td></tr>
+            <tr><td class="num">bin/inkling-studio</td><td>GTK3 Studio (WCAG AAA, 12 presets)</td><td><code>0</code> Electron/Node, <code>0</code> AVX2/FMA/BMI2</td><td><code>1e2250853091b42b605db9422e432d1735ed86c685e9d71c3a973996f590d25a</code></td></tr>
           </tbody>
         </table>
       </div>
     </section>
 
     <footer class="footer">
-      <strong>Inkling-2-Mini-Pascal-sFNX</strong> (<code>pascal-v1.2</code>) · Engine MIT License · Audited Pascal GGUFs derived from <code>thinkingmachines/Inkling-2-Mini</code> under Apache 2.0 · Zero external CDN dependencies.
+      <strong>Inkling-2-Mini-Pascal-sFNX</strong> (<code>pascal-v1.3</code>) · Engine MIT License · Audited Pascal GGUFs derived from <code>thinkingmachines/Inkling-2-Mini</code> under Apache 2.0 · Zero external CDN dependencies.
     </footer>
   </main>
 
@@ -956,10 +992,12 @@ print(resp.choices[0].message.content)</pre>
       "1x16_q":    { ncard: 1, vram: 16384, res: 1024, gtx: false, name: "1× Quadro P5000" },
     };
     const QUANTS = {
-      "q4_1": { gib: 14.98, file: "Inkling-2-Mini-Pascal-GP104-Q4_1.gguf" },
-      "q4_0": { gib: 14.52, file: "Inkling-2-Mini-Pascal-GP104-Q4_0.gguf" },
-      "opt":  { gib: 19.62, file: "Inkling-2-Mini-P6000-Optimum.gguf" },
-      "q8_0": { gib: 25.91, file: "Inkling-2-Mini-Q8_0.gguf" },
+      "q4_1":    { gib: 14.98, file: "Inkling-2-Mini-Pascal-GP104-Q4_1.gguf" },
+      "pf_q4_1": { gib: 17.13, file: "inkling-2-mini-PF-Q4_1.gguf" },
+      "q4_0":    { gib: 14.52, file: "Inkling-2-Mini-Pascal-GP104-Q4_0.gguf" },
+      "opt":     { gib: 19.62, file: "Inkling-2-Mini-P6000-Optimum.gguf" },
+      "pf_q8_0": { gib: 25.91, file: "inkling-2-mini-PF-Q8_0.gguf" },
+      "q8_0":    { gib: 25.91, file: "Inkling-2-Mini-Q8_0.gguf" },
     };
 
     function updatePlanner() {
@@ -997,8 +1035,8 @@ print(resp.choices[0].message.content)</pre>
       }
 
       const preset =
-        rigKey === "2x24_q" ? (qKey === "q8_0" ? "2xp6000-q8_0" : qKey === "q4_1" ? "2xp6000-q4_1" : "2xp6000-opt") :
-        (rigKey === "2x11_gtx" || rigKey === "2x12_gtx") ? "2x1080ti-q4_1" :
+        rigKey === "2x24_q" ? (qKey === "pf_q8_0" ? "2xp6000-pf-q8_0" : qKey === "q8_0" ? "2xp6000-q8_0" : qKey === "pf_q4_1" ? "2xp6000-pf-q4_1" : qKey === "q4_1" ? "2xp6000-q4_1" : "2xp6000-opt") :
+        (rigKey === "2x11_gtx" || rigKey === "2x12_gtx") ? (qKey === "pf_q4_1" ? "2x1080ti-pf-q4_1" : "2x1080ti-q4_1") :
         rigKey === "4x8_gp104" ? "4x8gb-gp104-q4_1" :
         rigKey === "2x8_gp104" ? "2x8gb-gp104-q4_0" :
         rigKey === "2x16_q" ? "2xp5000-q8_0" :
@@ -1110,7 +1148,7 @@ hf download Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF \\
       }).catch(() => {});
     } else if (host.endsWith("github.io")) {
       pill.classList.add("online");
-      pill.textContent = "GitHub Pages · Verified pascal-v1.2";
+      pill.textContent = "GitHub Pages · Verified pascal-v1.3";
     }
   })();
   </script>

@@ -15,7 +15,7 @@
 
 **Pure NVIDIA Pascal (`sm_61` ONLY — GP104 & GP102, Zero Tensor Cores, Zero `sm_70+`) Multi-GPU Tensor-Parallel (`1 / 2 / 4 / 8` GPUs) Inference Engine + `DSpark` Block-Diffusion Speculative Decoding + OpenAI API Server + Native GTK3, Cross-Platform Tkinter, and Browser Studio GUIs for [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini).**
 
-- **🤗 Audited Pascal `sm_61` GGUF Models (`Q4_1`, `Q4_0`, `P6000-Optimum`, `Pure Q8_0` + `DSpark Q8_0`):** [**`Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF`**](https://huggingface.co/Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF)
+- **🤗 Audited Pascal `sm_61` GGUF Models (`PF-Q4_1`, `PF-Q8_0`, `GP104-Q4_1`, `GP104-Q4_0`, `P6000-Optimum`, `Pure Q8_0` + `DSpark Q8_0`):** [**`Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF`**](https://huggingface.co/Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF)
 - **🔧 Mandatory Pascal Driver & `nvdriver` GTX P2P Guide:** [`docs/PASCAL_DRIVER_AND_NVDRIVER_GUIDE.md`](docs/PASCAL_DRIVER_AND_NVDRIVER_GUIDE.md)
 - **🧠 Pure-Pascal `sm_61` Architecture & Speed v2 Deep Dive:** [`docs/ARCHITECTURE_AND_OPTIMIZATION.md`](docs/ARCHITECTURE_AND_OPTIMIZATION.md)
 - **📋 Complete Z420 Engineering Dossier & Eval Tracker:** [**Interactive HTML Dossier (Live Web Page)**](https://hypo30285.github.io/Inkling-2-Mini-Pascal-sFNX/INKLING2_PASCAL_ENGINEERING_DOSSIER.html) · [`Markdown Dossier`](docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.md) · [`HTML Source`](docs/INKLING2_PASCAL_ENGINEERING_DOSSIER.html) *(also served locally at `http://127.0.0.1:8098/dossier`)*
@@ -72,6 +72,8 @@ All models are published at [**`Beer-Gut-Boomer/Inkling-2-Mini-Pascal-sm61-GGUF`
 | **`Inkling-2-Mini-Pascal-GP104-Q4_0.gguf`** | `14.52 GiB` | `24 Q4_K` gate/up + `24 Q4_0` down + `178 Q8_0` + `478 F32` | **`2× 8 GB GP104` (`1070/1080/P4000`)**, `1× P5000 16GB` |
 | **`Inkling-2-Mini-P6000-Optimum.gguf`** | `19.62 GiB` | `Q8_0` attn/embd + `Q4_K`/`Q6_K` routed experts + `F32` | **`2×` or `1× Quadro P6000 / Tesla P40` (`24–48 GB`)** |
 | **`Inkling-2-Mini-Q8_0.gguf`** | `25.91 GiB` | `100%` lossless `Q8_0` weights + `F32` norms | **`2× Quadro P6000 / P40`**, `2× Quadro P5000` (`32–48 GB`) |
+| **`inkling-2-mini-PF-Q4_1.gguf`** *(Kraken Wave 2 Tier-3)* | `17.13 GiB` | `FP64` I-Matrix + `DoRA`: `Q4_1` dense & MoE + `Q8_0`/`F32` (`704/704` clean) | **`2× GTX 1080 Ti` (`nvdriver`)**, `2× P6000` (native `Split-Q4_1` `dp4a`) |
+| **`inkling-2-mini-PF-Q8_0.gguf`** *(Kraken Wave 2 Tier-3)* | `25.91 GiB` | `FP64` I-Matrix + `DoRA`: `100%` lossless `Q8_0` + `F32` (`704/704` clean) | **`2× Quadro P6000 / P40`**, `2× Quadro P5000` (`32–48 GB`) |
 
 ### One-Command Model Downloads (Saves Directly to `models/Inkling-2-Mini/`)
 
@@ -155,14 +157,17 @@ Launch_Inkling_Studio.bat
 
 ## GP104 & GP102 Hardware Presets (`serve/*.json`)
 
-All 9 presets use portable relative `models/Inkling-2-Mini/...` paths, bind to **`http://127.0.0.1:8098`** (never colliding with `Q4R` on `:8099`), and ship with Speed v2 defaults (`dspark_p_cum=0.45`, `min_drafts=1`, `dspark_w1_vram="auto"`, `dspark_graphs=true`, `vhead_6p2=true`, `dspark_fasthead=0`):
+All **12** presets use portable relative `models/Inkling-2-Mini/...` paths, bind to **`http://127.0.0.1:8098`** (never colliding with `Q4R` on `:8099`), and ship with `pascal-v1.3` defaults (`dspark_p_cum=0.45`, `min_drafts=1`, `dspark_w1_vram="auto"`, `dspark_graphs=true`, `vhead_6p2=true`, `dspark_fasthead=0`):
 
 | Preset ID (`serve/<id>.json`) | Target Pascal Hardware | Model File | `NCARD` | Context / KV | Residency Mode |
 | :--- | :--- | :--- | :---: | :---: | :--- |
 | **`2xp6000-opt`** *(Default)* | `2× Quadro P6000 / P40` (`48 GB`) | `P6000-Optimum` (`19.62 GiB`) | `2` | `262K` / `FP16` | `100% VRAM` (`~14.5 GiB/card`) |
 | **`2xp6000-q4_1`** | `2× Quadro P6000 / P40` (`48 GB`) | `GP104-Q4_1` (`14.98 GiB`) | `2` | `262K` / `FP16` | `100% VRAM` (`~10.2 GiB` free/card) |
+| **`2xp6000-pf-q4_1`** *(Kraken Wave 2)* | `2× Quadro P6000 / P40` (`48 GB`) | `PF-Q4_1` (`17.13 GiB`) | `2` | `262K` / `FP16` | `100% VRAM` (native `Split-Q4_1` `dp4a`) |
+| **`2xp6000-pf-q8_0`** *(Kraken Wave 2)* | `2× Quadro P6000 / P40` (`48 GB`) | `PF-Q8_0` (`25.91 GiB`) | `2` | `131K` / `FP16` | `100% VRAM` (`FP64` I-Matrix + `DoRA`) |
 | **`2xp6000-q8_0`** | `2× Quadro P6000 / P40` (`48 GB`) | `Pure Q8_0` (`25.91 GiB`) | `2` | `131K` / `FP16` | `100% VRAM` (`~17.4 GiB/card`) |
 | **`2x1080ti-q4_1`** | `2× GTX 1080 Ti / Titan Xp` (`22–24 GB`) | `GP104-Q4_1` (`14.98 GiB`) | `2` | `64K` / `KV8` | `100% VRAM` (`>=1.93 GiB` free, **`nvdriver`**) |
+| **`2x1080ti-pf-q4_1`** *(Kraken Wave 2)* | `2× GTX 1080 Ti / Titan Xp` (`22–24 GB`) | `PF-Q4_1` (`17.13 GiB`) | `2` | `64K` / `KV8` | `100% VRAM` (native `Split-Q4_1`, **`nvdriver`**) |
 | **`4x8gb-gp104-q4_1`** | `4× 8 GB` GP104 (`1070 / 1080 / P4000`) | `GP104-Q4_1` (`14.98 GiB`) | `4` | `64K` / `FP16` | `100% VRAM` (`~4.7 GiB/card`, **`nvdriver`**) |
 | **`2x8gb-gp104-q4_0`** | `2× 8 GB` GP104 (`1070 / 1080 / P4000`) | `GP104-Q4_0` (`14.52 GiB`) | `2` | `32K` / `KV8` | `CLOCK ExpertCache` (`87%` VRAM, host `w1`) |
 | **`2xp5000-q8_0`** | `2× Quadro P5000` (`32 GB`) | `Pure Q8_0` (`25.91 GiB`) | `2` | `32K` / `KV8` | `100% VRAM` (`>=1.47 GiB` free) |
@@ -183,6 +188,12 @@ All 9 presets use portable relative `models/Inkling-2-Mini/...` paths, bind to *
   2. **Auto-VRAM `markov_w1` + Graphed `int4 4× __dp4a` `DSpark`:** Auto-uploads `markov_w1` (`51.9 MiB` `Q8_0`) when `free_after_reserve >= 256 MiB` (auto host-RAM fallback on `2× 8 GB GP104`), per-card CUDA-graphed `body` + `markov` (`body` cut `6.02 -> 1.97 ms/rd`), pure-`sm_61` 4-pass radix Top-64 (`30` regs, `1,100 B` smem) — cutting total `DSpark` from **`7.4 -> 2.5 ms/rd` (`3.0×`)**.
   3. **Compact Active-Expert MoE + Exact int32 `xsum` + `TB=8` Dense + Fused `loop_control` (`src/inkling_moe.cuh`, `src/inkling_dense_opt.cuh`):** 4-warp `__ballot_sync` compaction (`grid.y = min(N_EXP, T*TOP_K)`), coalesced `int4` Split-Q8 `Q4_K`/`Q6_K` with exact int32 `xsum` (`3.3×` lower `Q4_K` quantization error), empirically tuned `LPR = 4/8` `down`, `TB = 8` `k_dense_q8s` (`T >= 5`), and fused `float4` F32 `loop_control` (`-41%`).
   4. **Lossless `6+2` Split-Plane `VHead6p2` (`src/lm_head_6p2.cuh`):** Adapted to `cols % 256 == 0` (`N_EMB = 2304`, `0 MiB` extra weight VRAM), monotonic `softcap(30.0)` interval pruning, `2.16×` faster target `lm_head` (`1.79 -> 0.83 ms/step`), `256/256` bit-exact (`max_err = 0.0`). *(Spherical k-means `DSpark FASTHEAD` was empirically falsified — `dspark_acc` collapsed `61.0% -> 17.7%–28.0%` due to RNN `markov_w2` shift — and is disabled by default.)*
+- **`pascal-v1.3` Reliability, Accuracy, DMA & Adaptive Speculation Suite:**
+  1. **Multi-Slab Bulk-Pin DMA + OS RAM Reserve Guard (`src/model.cpp`, `src/platform.hpp`):** Coalesced `cudaHostRegister` 4K-aligned slab pinning + async H2D uploads guarded by OS `MemAvailable` (`INK_PIN_RESERVE_GIB=8`, zero OOM/swap risk), **3× looped-core (`blk.6..17`) CLOCK priority** (`ref = loop_passes`), and **2-stage multi-CTA parallel cold-expert UVA DMA** (`k_moe_ecache_plan` + `k_moe_ecache_copy`, CUDA-Graph-safe).
+  2. **Zero `--use_fast_math` + FP64 3-Pass Loop Reductions + Selective FP64 Coin-Flip Tie-Breaker (`Makefile`, `src/sm61_ops.cuh`, `src/engine.cu`):** Strict IEEE-754 `sm_61` FP32/FP64 arithmetic, `double` accumulators in RMSNorm, Softmax/GQA, `AttnRes`, and `loop_control` reductions across the 3× looped core, plus automatic `FP64` `output.weight` re-evaluation whenever Top-1 vs Top-2 greedy margin `< 1e-3` (`INK_COINFLIP_F64=1`).
+  3. **Native `sm_61` `Split-Q4_1`/`Q4_0` Dense & MoE `gate_up_exps` Support (`src/inkling_kernels.cuh`, `src/inkling_moe.cuh`):** Full native `sm_61 __dp4a` kernels for Kraken Wave 2 Tier-3 `inkling-2-mini-PF-Q4_1.gguf` (`max_err <= 9.59e-6` vs CPU `double` reference).
+  4. **Zero-Cost 4-Gram Suffix Lookup Cascade + EMA Adaptive `DSpark` Horizon + SWA-Safe Multi-Turn Prefix Cache (`src/suffix_ngram.hpp`, `src/engine.cu`, `src/main_server.cpp`):** `< 2 µs` exact 4-gram history speculation ahead of `DSpark` (lossless Dirac `q`), EMA adaptive block-horizon sizing (`2..8`), and exact SWA-validated KV + `ShortConv` + `DSpark` prefix reuse across turns (`0.00e+00` restore error).
+  5. **Runtime Variable Loop Depth (`--loop-passes 1..6`), Temperature Adaptation & Long-Loop Guard (`src/model.cpp`, `src/sampler.hpp`, `front/server.py`):** Dynamic `inkling2_loop.loop.count` (`24..84` virtual layers) + `--loop-passes` / `INK_LOOP_PASSES` override; **Entropy-Driven `DynTemp`** (`dyntemp_range` / `dyntemp_exp`, identical `H_ref = ln(min(k,64))` across Target & `DSpark`) + **Long-Loop `ThinkLoopGuard`** (`O(1)` full-trace `8192`-tok 12-gram cycle index + rolling `512`-tok 4-gram novelty-collapse detector after `1024`-tok grace -> `+0.25` escape burst -> automatic `force_close_think()` on unescaped spirals).
 - **Zero-Blocker Multi-GPU Ring (`256 MiB` BAR1 Safe):** Early `< 4 MiB` ring allocation works cleanly on `256 MiB` BAR1 GP104/GP102 cards, with live `probe_ring_buffers()` choosing `BAR1_P2P` (`nvdriver` / Quadro) or automatic L2-coherent `HOST_UVA` fallback (`sm61_membar_sys()`).
 
 <br clear="left"/>
@@ -224,17 +235,17 @@ All benchmarks ran on an HP Z420 (`Intel Xeon E5-2697 v2` `12C/24T` Ivy Bridge-E
 | **`GP104-Q4_0`** (`14.52 GiB`) | `F32=478, Q4_0=24, Q4_K=24, Q8_0=178` | `64/64 (100%)` | `64/64 (100%)` | `0.9966–0.9996` | `PASS` |
 | **`Q6_K`** (`21.68 GiB`) | `F32` norms + `Q6_K` / `Q8_0` | `64/64 (100%)` | `64/64 (100%)` | `0.9958–0.9986` | `PASS` |
 
-### 4. Static Hardware & Hygiene Gates (Both `INK_NCARD=2` and `INK_NCARD=1`)
+### 4. Static Hardware & Hygiene Gates (`pascal-v1.3` · CUDA `12.9.86` · Both `INK_NCARD=2` and `INK_NCARD=1`)
 
-- **`make sass-check`:** `.target sm_61` ONLY · `mma = 0` · `f16x2/sm70_ops = 0` · `dp4a = 7,284` · `0 B` stack / `0` spills · `max_regs <= 64` · `max_smem <= 48 KB`.
+- **`make sass-check`:** `.target sm_61` ONLY · `mma = 0` · `f16x2/sm70_ops = 0` · `dp4a = 14,412` (`NCARD=2`) · `0` `--use_fast_math` · `0 B` stack / `0` spills · `max_regs <= 64` · `max_smem <= 48 KB`.
 - **`make isa-check`:** `banned_host_isa = 0` (`AVX2/FMA3/BMI2/AVX-512`) across `bin/sfnx-inkling`, `bin/ink_run`, `bin/sfnx-inkling-1gpu`, and `bin/inkling-studio`.
-- **Automated Test Suites:** `bin/unit_tests` (`145/145` 2-GPU & `136/136` 1-GPU incl. `28/28` `VHead6p2` `max_err=0.0`), `front/tokenizer_inkling.py --self-test` (`6/6`), `front/server.py --self-test` (`8/8`), `bin/inkling-studio --self-test` (`7/7`), `gui/inkling_studio.py --self-test` (`6/6`), `bench/coding_eval_v1.py --self-test` (`20/20`).
+- **Automated Test Suites:** `bin/unit_tests` (**`158/158`** PASS incl. DMA guard, FP64 loop cascade, coin-flip tie-breaker, Split-`Q4_1`/`Q4_0`, 4-gram Suffix + adaptive horizon, SWA prefix cache, 3× loop-core CLOCK + multi-CTA cold DMA, variable `loop_passes`, `DynTemp` + `ThinkLoopGuard`, and `28/28` `VHead6p2`), `front/tokenizer_inkling.py --self-test` (`6/6`), `front/server.py --self-test` (`8/8`), `bin/inkling-studio --self-test` (`7/7`), `gui/inkling_studio.py --self-test` (`6/6`), `bench/coding_eval_v1.py --self-test` (`20/20`).
 
 ---
 
 ## Inkling 2 Pascal Studio GUIs (Native GTK3 · Tkinter · Browser)
 
-All three Studio interfaces share live per-GPU VRAM/Temp/Watt telemetry, Pascal driver & `nvdriver` status badges, 9-preset mode switching, and every engine knob under **⚙️ Advanced Settings** (`model`, `DSpark`, `block_size`, `p_min`, `p_cum_min`, `min_drafts`, `markov_w1` VRAM mode, `DSpark` CUDA graphs, `VHead 6+2`, `max_ctx`, `KV8`, split Think/Answer temperature, thinking budget, `NCARD`, P2P transport, `CLOCK ExpertCache` sizing, and live VRAM Fit Meter) — with **zero Electron and zero Node.js**.
+All three Studio interfaces share live per-GPU VRAM/Temp/Watt telemetry, Pascal driver & `nvdriver` status badges, **12-preset** mode switching (including Kraken Wave 2 `PF-Q4_1` and `PF-Q8_0`), and every engine knob under **⚙️ Advanced Settings** (`model`, `DSpark`, `block_size`, `p_min`, `p_cum_min`, `min_drafts`, `markov_w1` VRAM mode, `DSpark` CUDA graphs, `VHead 6+2`, `max_ctx`, `KV8`, split Think/Answer temperature, thinking budget, `NCARD`, P2P transport, `CLOCK ExpertCache` sizing, and live VRAM Fit Meter) — with **zero Electron and zero Node.js**.
 
 ---
 
@@ -246,12 +257,12 @@ All three Studio interfaces share live per-GPU VRAM/Temp/Watt telemetry, Pascal 
 
 | Method & Path | Purpose & Compatibility |
 | :--- | :--- |
-| **`POST /v1/chat/completions`** | Standard OpenAI Chat Completions — SSE streaming (`stream: true`) & non-streaming, OpenAI `tools` / `tool_calls`, `reasoning_content` + `reasoning_effort` (`none..max`, `auto`, or float `0.0..0.99`), `think_temperature` / `answer_temperature`, `thinking_budget_tokens`, `top_p`, `top_k`, `min_p`, penalties, `stop`, `seed`, plus `usage` & `timings` |
+| **`POST /v1/chat/completions`** | Standard OpenAI Chat Completions — SSE streaming (`stream: true`) & non-streaming, OpenAI `tools` / `tool_calls`, `reasoning_content` + `reasoning_effort` (`none..max`, `auto`, or float `0.0..0.99`), `think_temperature` / `answer_temperature`, `dyntemp_range` / `dyntemp_exp`, `think_loop_boost` / `think_loop_window` / `think_novelty_min`, `thinking_budget_tokens`, `top_p`, `top_k`, `min_p`, penalties, `stop`, `seed`, plus `usage` & `timings` (`prefix_reused`, `suffix_accepted`, `think_loop_bursts`, `think_novelty_bursts`, `long_loop_closed`) |
 | **`GET /v1/models`** | Standard OpenAI model discovery list (active model ID, `max_context`, supported `effort_levels`) |
 | **`GET /health`** | Live readiness JSON (loaded model, `max_context`, `BAR1_P2P`/`HOST_UVA` transport, Pascal driver audit, per-GPU VRAM/Temp/Watts, last timings) |
 | **`GET /metrics`** | **Prometheus** scrape endpoint (`inkling_decode_tokens_per_second`, `inkling_dspark_acceptance_rate`, per-GPU VRAM/Temp/Watts); append `?format=json` for JSON telemetry |
 | **`GET /api/driver-check`** | Live Pascal `sm_61` + `nvdriver` + CUDA `< 13.0` audit JSON |
-| **`GET /api/presets`** & **`GET /api/config`** | Enumerate all 9 `serve/*.json` hardware presets and active engine config |
+| **`GET /api/presets`** & **`GET /api/config`** | Enumerate all 12 `serve/*.json` hardware presets and active engine config |
 | **`POST /api/mode`** | Programmatic preset switcher / custom config applier / clean server stop (`{"profile":"2x1080ti-q4_1"}` or `{"action":"stop"}`) |
 | **`GET /` · `GET /dossier`** | Built-in Browser Studio UI & Interactive HTML Engineering Dossier (charts, VRAM calculator, 20-problem eval explorer) |
 

@@ -1,6 +1,6 @@
 # Pure-Pascal (`sm_61`) Architecture & Speed v2 Optimization Deep Dive
 
-This document details the pure-Pascal (`sm_61`, `0` Tensor Cores, `0` `sm_70+`, `0` `AVX2/FMA3/BMI2`) kernel architecture of **`Inkling-2-Mini-Pascal-sFNX`** (`pascal-v1.2`) and the hardware-measured speedups across **Stages 0–4B**.
+This document details the pure-Pascal (`sm_61`, `0` Tensor Cores, `0` `sm_70+`, `0` `AVX2/FMA3/BMI2`) kernel architecture of **`Inkling-2-Mini-Pascal-sFNX`** (`pascal-v1.3`) and the hardware-measured speedups across **Stages 0–4B** plus the **`pascal-v1.3` DMA, FP64 Loop Accuracy, Kraken Wave 2, Adaptive Speculation, Prefix Cache, Variable-Loop & Temperature Adaptation** upgrades.
 
 ---
 
@@ -69,3 +69,27 @@ On `2× 8 GB` cards (`GTX 1070`, `GTX 1080`, `Quadro P4000`), `sfnx-inkling2-pas
 1. **Host-RAM `tok_embd` (`0 MiB` VRAM)** — row lookups happen on CPU during token ingest.
 2. **Auto Host-RAM `markov_w1` (`0 MiB` VRAM)** — `markov_w1` (`51.9 MiB`) is only promoted to VRAM when `free_after_reserve >= 256 MiB`.
 3. **`KV8` INT8 Per-Head KV Cache + Dynamic `CLOCK` ExpertCache** — holds `87.0%` (`2,673 / 3,072`) of routed experts hot in VRAM with pinned DDR3/DDR4 cold staging, achieving **`94.50 tok/s` med** on physical `8,192 MiB`/card balloons with `0` OOM.
+
+---
+
+## 6. `pascal-v1.3` Architecture & Runtime Upgrades (CUDA `12.9.86`, `158/158` Unit Tests)
+
+1. **Multi-Slab Bulk-Pin DMA + OS `MemAvailable` Guard (`src/model.cpp`, `src/platform.hpp`):**
+   - Replaces per-tensor `cudaHostRegister` calls with 4K-aligned multi-slab pinned pools (`aligned_alloc_4k`) and coalesced async H2D uploads, guarded by `/proc/meminfo` `MemAvailable` (or Win32 `GlobalMemoryStatusEx`) reserve (`INK_PIN_RESERVE_GIB=8`, automatic pageable fallback when RAM headroom is tight).
+2. **Loop-Core 3× CLOCK Priority & Multi-CTA Parallel Cold-Expert UVA DMA (`src/model.cpp`, `src/inkling_moe.cuh`):**
+   - Weights looped-core experts (`blk.6..17`) by `hp_.loop_passes` (`3×`) in initial residency ranking and initializes their `CLOCK` `ref` counter to `loop_passes` (`3 -> 2 -> 1 -> 0`) so prelude/epilogue (`1×`) experts evict first.
+   - Splits cold-expert DMA into a 2-stage CUDA-Graph-safe pipeline: `k_moe_ecache_plan` (single-CTA lock-free `CLOCK` eviction & miss list) followed by `k_moe_ecache_copy<<<min(32, max(8, T*TOP_K)), 256>>>` parallelizing `16B int4` UVA pulls across up to `32` SMs (`INK_COLD_DMA_MULTI_CTA=1`).
+3. **Strict IEEE-754 + FP64 3-Pass Loop Reductions & Selective Coin-Flip Tie-Breaker (`Makefile`, `src/sm61_ops.cuh`, `src/engine.cu`):**
+   - Removes `--use_fast_math` across all `sm_61` targets (`0` spills) and upgrades warp/block reductions inside RMSNorm, Softmax/GQA attention, `AttnRes`, and `loop_control` to IEEE `double` (`FP64`) so rounding error never compounds across the 3× recurrent core.
+   - Whenever greedy Top-1 vs Top-2 margin `< 1e-3` (`INK_COINFLIP_F64=1`, `INK_COINFLIP_MARGIN=1e-3`), `refine_coinflip_row_f64()` recomputes the borderline rows directly from host/VRAM `output.weight` in `double` at `< 0.01 ms` amortized cost.
+4. **Native `sm_61` `Split-Q4_1`/`Q4_0` Dense & MoE `gate_up_exps` Kernels (`src/inkling_kernels.cuh`, `src/inkling_moe.cuh`):**
+   - Adds native `Q4_1` / `Q4_0` `__dp4a` kernels for dense projections (`Q/K/V/O`, shared FFN) and MoE `gate_up_exps` (required by Kraken Wave 2 Tier-3 `inkling-2-mini-PF-Q4_1.gguf`), keeping `0 B` spills and `max_err <= 9.59e-6` vs CPU `double` reference.
+5. **4-Gram Suffix N-Gram Cascade + EMA Adaptive `DSpark` Horizon (`src/suffix_ngram.hpp`, `src/main_server.cpp`):**
+   - Runs a `< 2 µs` CPU 4-gram history matcher (`INK_SUFFIX_SPEC=1`) ahead of `DSpark`, emitting lossless Dirac `q` drafts on verbatim code/identifier repetitions, while `AdaptiveHorizon` (`INK_ADAPTIVE_BLK=1`) tracks `DSpark` EMA acceptance to shrink `eff_blk` during high-entropy reasoning spans and expand back to full `block_size` during predictable syntax.
+6. **SWA-Safe Multi-Turn Prefix Cache (`src/engine.hpp`, `src/engine.cu`, `src/prefill.cu`):**
+   - Caches KV + `ShortConv` (`0.00e+00` restore error) + `DSpark` prefix checkpoints (`INK_PREFIX_CACHE=1`), enforcing exact circular-SWA non-overwrite safety (`max_written_pos <= SWA_WINDOW || max_written_pos - ckpt_pos < INK_MAXT`) so multi-turn chats skip redundant prompt prefill without corrupting sliding-window rings.
+7. **Runtime Variable Loop Passes (`--loop-passes 1..6`, `src/model.cpp`, `src/engine.cu`, `tools/ink_run.cpp`):**
+   - Reads `inkling2_loop.loop.count` dynamically (`[1..6]`, `24..84` virtual layers) with `--loop-passes` / `INK_LOOP_PASSES` runtime override, dynamically sizing per-card KV and `ShortConv` buffers and validating `DSpark` tap layers against `hp_.n_virt()`.
+8. **Entropy-Driven `DynTemp` & Long-Loop `ThinkLoopGuard` (`src/sampler.hpp`, `src/main_server.cpp`, `front/server.py`):**
+   - `compute_dyntemp()` maps base-1.0 `double` Shannon entropy normalized against `H_ref = ln(min(k, 64))` (identical scale across Target Top-128 and `DSpark` Top-64) into `T_eff = max(0, T - range) + (max_t - min_t) * u^exp`, preserving exact Leviathan/Chen rejection sampling (`mc_err = 0.0016` over `200K` trials) and zero-copy greedy answers (`ans_temp = 0.0`).
+   - `ThinkLoopGuard` combines an **`O(1)` full-trace 12-gram cycle index** (`INK_THINK_LOOP_WINDOW=8192`, `INK_THINK_LOOP_BOOST=0.25`, `INK_THINK_LOOP_BURST=32`, `INK_THINK_LOOP_MAX_BURSTS=3`) catching `300–8,192`-token verbatim cycles with a **rolling 4-gram novelty-collapse guard** (`INK_THINK_NOVELTY_BLOCK=512`, `INK_THINK_NOVELTY_GRACE=1024`, `INK_THINK_NOVELTY_MIN=0.28`, `INK_THINK_NOVELTY_BLOCKS=2`) that leaves productive deep derivations untouched (`~0.55–0.85` novelty) while firing a `+0.25` escape burst and cleanly triggering `force_close_think()` if a paraphrased overthinking spiral fails to recover novelty.
