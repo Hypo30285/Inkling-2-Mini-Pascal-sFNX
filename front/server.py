@@ -603,12 +603,22 @@ class EngineIPCClient:
             cmd["dyntemp_exp"] = float(params["dyntemp_exp"])
         if params.get("think_loop_boost") is not None:
             cmd["think_loop_boost"] = float(params["think_loop_boost"])
+        if params.get("think_loop_window") is not None:
+            cmd["think_loop_window"] = int(params["think_loop_window"])
         if params.get("think_loop_burst_tokens") is not None:
             cmd["think_loop_burst_tokens"] = int(params["think_loop_burst_tokens"])
         if params.get("think_loop_max_bursts") is not None:
             cmd["think_loop_max_bursts"] = int(params["think_loop_max_bursts"])
         if params.get("think_loop_ngram") is not None:
             cmd["think_loop_ngram"] = int(params["think_loop_ngram"])
+        if params.get("think_novelty_min") is not None:
+            cmd["think_novelty_min"] = float(params["think_novelty_min"])
+        if params.get("think_novelty_block") is not None:
+            cmd["think_novelty_block"] = int(params["think_novelty_block"])
+        if params.get("think_novelty_grace") is not None:
+            cmd["think_novelty_grace"] = int(params["think_novelty_grace"])
+        if params.get("think_novelty_blocks") is not None:
+            cmd["think_novelty_blocks"] = int(params["think_novelty_blocks"])
 
         try:
             self._send_json(cmd)
@@ -666,6 +676,8 @@ class EngineIPCClient:
                     "prefix_reused": int(done_ev.get("prefix_reused") or 0),
                     "suffix_accepted": int(done_ev.get("suffix_accepted") or 0),
                     "think_loop_bursts": int(done_ev.get("think_loop_bursts") or 0),
+                    "think_novelty_bursts": int(done_ev.get("think_novelty_bursts") or 0),
+                    "long_loop_closed": bool(done_ev.get("long_loop_closed") or False),
                 }
 
     def cancel(self, req_id: int) -> None:
@@ -1128,9 +1140,14 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
         dyntemp_range = body.get("dyntemp_range", samp_cfg.get("dyntemp_range"))
         dyntemp_exp = body.get("dyntemp_exp", samp_cfg.get("dyntemp_exp"))
         think_loop_boost = body.get("think_loop_boost", samp_cfg.get("think_loop_boost"))
+        think_loop_window = body.get("think_loop_window", samp_cfg.get("think_loop_window"))
         think_loop_burst_tokens = body.get("think_loop_burst_tokens", samp_cfg.get("think_loop_burst_tokens"))
         think_loop_max_bursts = body.get("think_loop_max_bursts", samp_cfg.get("think_loop_max_bursts"))
         think_loop_ngram = body.get("think_loop_ngram", samp_cfg.get("think_loop_ngram"))
+        think_novelty_min = body.get("think_novelty_min", samp_cfg.get("think_novelty_min"))
+        think_novelty_block = body.get("think_novelty_block", samp_cfg.get("think_novelty_block"))
+        think_novelty_grace = body.get("think_novelty_grace", samp_cfg.get("think_novelty_grace"))
+        think_novelty_blocks = body.get("think_novelty_blocks", samp_cfg.get("think_novelty_blocks"))
 
         think_budget = body.get("reasoning_budget_tokens")
         if think_budget is None:
@@ -1174,9 +1191,14 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
             "dyntemp_range": dyntemp_range,
             "dyntemp_exp": dyntemp_exp,
             "think_loop_boost": think_loop_boost,
+            "think_loop_window": think_loop_window,
             "think_loop_burst_tokens": think_loop_burst_tokens,
             "think_loop_max_bursts": think_loop_max_bursts,
             "think_loop_ngram": think_loop_ngram,
+            "think_novelty_min": think_novelty_min,
+            "think_novelty_block": think_novelty_block,
+            "think_novelty_grace": think_novelty_grace,
+            "think_novelty_blocks": think_novelty_blocks,
             "_initial_parser_mode": initial_parser_mode,
         }
         if "_mock_tokens" in body and st.ipc.mock_mode:

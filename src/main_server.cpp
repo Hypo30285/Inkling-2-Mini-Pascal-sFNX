@@ -306,12 +306,25 @@ int main() {
                 ink::ThinkLoopGuard loop_guard;
                 loop_guard.boost_delta = std::max(0.0f, (float) json_num(
                     line, "think_loop_boost", ink::env_double("INK_THINK_LOOP_BOOST", 0.25)));
+                loop_guard.window = std::max(0, (int) json_num(
+                    line, "think_loop_window", (double) ink::env_int("INK_THINK_LOOP_WINDOW", 8192)));
                 loop_guard.burst_tokens = std::max(1, (int) json_num(
                     line, "think_loop_burst_tokens", (double) ink::env_int("INK_THINK_LOOP_BURST", 32)));
                 loop_guard.max_bursts = std::max(0, (int) json_num(
                     line, "think_loop_max_bursts", (double) ink::env_int("INK_THINK_LOOP_MAX_BURSTS", 3)));
                 loop_guard.ngram_n = std::max(4, std::min(32, (int) json_num(
                     line, "think_loop_ngram", (double) ink::env_int("INK_THINK_LOOP_NGRAM", 12))));
+                loop_guard.novelty_min_ratio = std::max(0.0f, std::min(0.95f, (float) json_num(
+                    line, "think_novelty_min", ink::env_double("INK_THINK_NOVELTY_MIN", 0.28))));
+                loop_guard.novelty_block_tokens = std::max(64, (int) json_num(
+                    line, "think_novelty_block", (double) ink::env_int("INK_THINK_NOVELTY_BLOCK", 512)));
+                loop_guard.novelty_grace_tokens = std::max(0, (int) json_num(
+                    line, "think_novelty_grace", (double) ink::env_int("INK_THINK_NOVELTY_GRACE", 1024)));
+                loop_guard.novelty_consec_blocks = std::max(1, (int) json_num(
+                    line, "think_novelty_blocks", (double) ink::env_int("INK_THINK_NOVELTY_BLOCKS", 2)));
+                int think_loop_bursts_total = 0;
+                int think_novelty_bursts_total = 0;
+                bool think_long_loop_closed = false;
 
                 int thinking_budget = (int) json_num(line, "thinking_budget_tokens", 0);
                 if (thinking_budget <= 0) {
@@ -463,6 +476,9 @@ int main() {
                     saw_text_channel = true;
                     closed_once = true;
                     rep_run = 0;
+                    think_loop_bursts_total += loop_guard.total_bursts;
+                    think_novelty_bursts_total += loop_guard.novelty_bursts;
+                    if (loop_guard.long_loop_closed) think_long_loop_closed = true;
                     loop_guard.reset();
                 };
 
@@ -662,7 +678,9 @@ int main() {
                     << ",\"suffix_rounds\":" << suffix_rounds
                     << ",\"suffix_proposed\":" << suffix_proposed
                     << ",\"suffix_accepted\":" << suffix_accepted
-                    << ",\"think_loop_bursts\":" << loop_guard.total_bursts
+                    << ",\"think_loop_bursts\":" << (think_loop_bursts_total + loop_guard.total_bursts)
+                    << ",\"think_novelty_bursts\":" << (think_novelty_bursts_total + loop_guard.novelty_bursts)
+                    << ",\"long_loop_closed\":" << ((think_long_loop_closed || loop_guard.long_loop_closed) ? "true" : "false")
                     << ",\"dyntemp_range\":" << dyntemp_range
                     << ",\"dyntemp_exp\":" << dyntemp_exp << "}";
                 emit_line(oss.str());

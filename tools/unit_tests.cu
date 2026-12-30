@@ -4055,12 +4055,60 @@ void test_temperature_adaptation() {
     }
     const bool esc_ok = lg.should_force_close() && (lg.total_bursts == 4);
 
-    char det[192];
-    std::snprintf(det, sizeof det, "T=(%.3f,%.3f,%.3f) mc_err=%.4f clean=%d burst=%d cool=%d exit=%d esc=%d",
+    // 4. Long-cycle verbatim loop (period=600 > 256) caught by O(1) full-trace index
+    ThinkLoopGuard lg_long;
+    lg_long.window = 8192;
+    lg_long.novelty_min_ratio = 0.0f;  // isolate O(1) 12-gram long-cycle detector
+    for (int rep = 0; rep < 2; ++rep) {
+        for (int k = 0; k < 600; ++k) lg_long.observe(20000 + k, true);
+    }
+    bool long_burst_immediate = false;
+    for (int k = 0; k < 600 && !lg_long.should_force_close(); ++k) {
+        lg_long.observe(20000 + k, true);
+        if (k == 11 && lg_long.total_bursts == 1 && lg_long.temp_boost() > 0.2f) long_burst_immediate = true;
+    }
+    const bool long_cycle_ok = long_burst_immediate && lg_long.should_force_close() && lg_long.long_loop_closed;
+
+    // 5. Rolling 4-gram novelty-collapse guard: productive deep trace stays open, paraphrased spiral closes
+    ThinkLoopGuard lg_nov;
+    lg_nov.boost_delta = 0.25f;
+    lg_nov.ngram_n = 12;
+    lg_nov.novelty_block_tokens = 256;
+    lg_nov.novelty_grace_tokens = 512;
+    lg_nov.novelty_min_ratio = 0.28f;
+    lg_nov.novelty_consec_blocks = 2;
+    // 5a. 1536 productive varied tokens (zero 12-gram repeats, high 4-gram novelty) -> never bursts/closes
+    for (int i = 0; i < 1536; ++i) lg_nov.observe(30000 + i, true);
+    const bool prod_ok = (lg_nov.novelty_bursts == 0 && !lg_nov.should_force_close() &&
+                          lg_nov.last_novelty_ratio > 0.90f);
+
+    // 5b. Paraphrased overthinking spiral: randomly re-mix 10 recurring 6-token clauses
+    //     (total possible 4-grams <= 330, so novelty collapses < 0.28 -> burst then force_close)
+    lg_nov.reset();
+    lg_nov.max_bursts = 0;  // disable verbatim escalation so ONLY novelty collapse can close
+    uint64_t prng = 0x123456789abcdef1ULL;
+    for (int c = 0; c < 10; ++c) {
+        for (int k = 0; k < 6; ++k) lg_nov.observe(40000 + c * 10 + k, true);
+    }
+    bool saw_nov_burst = false;
+    for (int step = 0; step < 400 && !lg_nov.should_force_close(); ++step) {
+        const int c = (int) (xorshift64(prng) % 10ULL);
+        for (int k = 0; k < 6 && !lg_nov.should_force_close(); ++k) {
+            lg_nov.observe(40000 + c * 10 + k, true);
+            if (lg_nov.novelty_bursts >= 1) saw_nov_burst = true;
+        }
+    }
+    const bool spiral_ok = saw_nov_burst && lg_nov.should_force_close() && lg_nov.long_loop_closed;
+
+    char det[224];
+    std::snprintf(det, sizeof det,
+                  "T=(%.3f,%.3f,%.3f) mc_err=%.4f clean=%d burst=%d cool=%d exit=%d esc=%d long600=%d prod=%d spiral=%d",
                   t_peak, t_mid, t_uni, max_err,
-                  clean_ok ? 1 : 0, burst1_ok ? 1 : 0, cool_ok ? 1 : 0, exit_clears_ok ? 1 : 0, esc_ok ? 1 : 0);
-    report("DynTemp entropy scaling, Leviathan/Chen parity & ThinkLoopGuard",
-           dyn_ok && parity_ok && clean_ok && burst1_ok && cool_ok && exit_clears_ok && esc_ok, det);
+                  clean_ok ? 1 : 0, burst1_ok ? 1 : 0, cool_ok ? 1 : 0, exit_clears_ok ? 1 : 0,
+                  esc_ok ? 1 : 0, long_cycle_ok ? 1 : 0, prod_ok ? 1 : 0, spiral_ok ? 1 : 0);
+    report("DynTemp entropy scaling, Leviathan/Chen parity & Long-Loop ThinkLoopGuard",
+           dyn_ok && parity_ok && clean_ok && burst1_ok && cool_ok && exit_clears_ok &&
+           esc_ok && long_cycle_ok && prod_ok && spiral_ok, det);
 }
 
 }  // namespace

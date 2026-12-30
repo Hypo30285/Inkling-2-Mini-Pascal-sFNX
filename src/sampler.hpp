@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -283,42 +284,73 @@ inline SpecResult spec_accept_or_resample(const Dist& p, const Dist& q, int draf
     return res;
 }
 
-// Rolling N-gram reasoning-loop detector & temporary temperature burst controller for <|content_thinking|>.
-// Zero effect on clean traces (temp_boost() == 0.0f). When a non-overlapping N-gram (default 12 tokens)
-// repeats >= min_repeats (default 3) times inside the recent window (default 256 tokens), temporarily
-// boosts thinking temperature by +boost_delta (capped at max_temp) for burst_tokens (default 32), then
-// auto-cools back to baseline. After max_bursts (default 3) consecutive unescaped bursts, flags
-// should_force_close() so the model cleanly closes thinking and salvages its answer.
+// O(1) full-trace N-gram long-cycle detector + rolling 4-gram novelty-collapse guard for <|content_thinking|>.
+// Zero effect on clean/productive traces (temp_boost() == 0.0f).
+// 1) Long-cycle verbatim guard: indexes 12-gram FNV-1a hashes across up to `window` (default 8192,
+//    0 = unbounded) think tokens in O(1). When a non-overlapping N-gram repeats >= min_repeats (3)
+//    times, temporarily boosts T_think by +boost_delta (capped at max_temp) for burst_tokens (32),
+//    auto-cooling on escape and triggering force_close_think() after max_bursts (3) unescaped bursts.
+// 2) Rolling 4-gram novelty-collapse guard: after `novelty_grace_tokens` (1024), measures the ratio
+//    of never-before-seen 4-grams every `novelty_block_tokens` (512). Productive deep derivations stay
+//    high (~0.55-0.85); paraphrased overthinking spirals collapse below `novelty_min_ratio` (0.28)
+//    for `novelty_consec_blocks` (2) blocks -> fires an escape burst, and immediately sets
+//    should_force_close() if the following block fails to recover novelty.
 struct ThinkLoopGuard {
     int ngram_n = 12;
-    int window = 256;
+    int window = 8192;
     int min_repeats = 3;
     float boost_delta = 0.25f;
     float max_temp = 0.95f;
     int burst_tokens = 32;
     int max_bursts = 3;
 
+    int novelty_block_tokens = 512;
+    int novelty_grace_tokens = 1024;
+    float novelty_min_ratio = 0.28f;
+    int novelty_consec_blocks = 2;
+
     std::vector<int> think_hist;
-    std::vector<uint64_t> hashes;
+    std::unordered_map<uint64_t, std::vector<int>> ngram_pos;
+    std::unordered_set<uint64_t> seen_4grams;
+    int block_new_4g = 0;
+    int block_tot_4g = 0;
+    int low_novelty_streak = 0;
+    int novelty_bursts = 0;
+    float last_novelty_ratio = 1.0f;
+
     int burst_rem = 0;
     int consec_bursts = 0;
     int total_bursts = 0;
     int clean_since_burst = 0;
     bool force_close = false;
+    bool long_loop_closed = false;
 
     void reset() {
         think_hist.clear();
-        hashes.clear();
+        ngram_pos.clear();
+        seen_4grams.clear();
+        block_new_4g = 0;
+        block_tot_4g = 0;
+        low_novelty_streak = 0;
+        novelty_bursts = 0;
+        last_novelty_ratio = 1.0f;
         burst_rem = 0;
         consec_bursts = 0;
         total_bursts = 0;
         clean_since_burst = 0;
         force_close = false;
+        long_loop_closed = false;
     }
 
-    bool enabled() const {
+    bool ngram_enabled() const {
         return boost_delta > 0.0f && ngram_n >= 4 && min_repeats >= 2 && burst_tokens > 0;
     }
+
+    bool novelty_enabled() const {
+        return novelty_min_ratio > 0.0f && novelty_block_tokens >= 64 && novelty_consec_blocks >= 1;
+    }
+
+    bool enabled() const { return ngram_enabled() || novelty_enabled(); }
 
     float temp_boost() const { return (burst_rem > 0) ? boost_delta : 0.0f; }
 
@@ -334,6 +366,7 @@ struct ThinkLoopGuard {
             burst_rem = 0;
             consec_bursts = 0;
             clean_since_burst = 0;
+            low_novelty_streak = 0;
             return;
         }
         if (!enabled() || tok < 0 || tok >= 200000) return;
@@ -351,24 +384,66 @@ struct ThinkLoopGuard {
 
         think_hist.push_back(tok);
         const int sz = (int) think_hist.size();
-        if (sz < ngram_n) return;
 
+        // 1. Rolling 4-gram novelty-collapse guard (catches paraphrased long spirals)
+        if (novelty_enabled() && sz >= 4) {
+            uint64_t h4 = 0xcbf29ce484222325ULL;
+            for (int i = sz - 4; i < sz; ++i) {
+                h4 ^= (uint64_t) (uint32_t) think_hist[(size_t) i] + 0x9e3779b97f4a7c15ULL;
+                h4 *= 0x100000001b3ULL;
+            }
+            h4 ^= h4 >> 33;
+            h4 *= 0xff51afd7ed558ccdULL;
+            h4 ^= h4 >> 33;
+            if (seen_4grams.insert(h4).second) ++block_new_4g;
+            ++block_tot_4g;
+
+            if (block_tot_4g >= novelty_block_tokens) {
+                last_novelty_ratio = (float) block_new_4g / (float) block_tot_4g;
+                block_new_4g = 0;
+                block_tot_4g = 0;
+                if (sz >= novelty_grace_tokens) {
+                    if (last_novelty_ratio < novelty_min_ratio) {
+                        ++low_novelty_streak;
+                        if (low_novelty_streak == novelty_consec_blocks) {
+                            ++novelty_bursts;
+                            ++total_bursts;
+                            if (boost_delta > 0.0f && burst_tokens > 0) {
+                                burst_rem = std::max(burst_rem, burst_tokens);
+                            } else {
+                                force_close = true;
+                                long_loop_closed = true;
+                            }
+                        } else if (low_novelty_streak > novelty_consec_blocks) {
+                            force_close = true;
+                            long_loop_closed = true;
+                        }
+                    } else {
+                        low_novelty_streak = 0;
+                    }
+                }
+            }
+        }
+
+        // 2. O(1) full-trace N-gram long-cycle verbatim detector (up to `window` tokens)
+        if (!ngram_enabled() || sz < ngram_n) return;
+
+        const int off_cur = sz - ngram_n;
         uint64_t h = 0xcbf29ce484222325ULL;
-        for (int i = sz - ngram_n; i < sz; ++i) {
+        for (int i = off_cur; i < sz; ++i) {
             h ^= (uint64_t) (uint32_t) think_hist[(size_t) i] + 0x9e3779b97f4a7c15ULL;
             h *= 0x100000001b3ULL;
         }
-        hashes.push_back(h);
+        auto& vec = ngram_pos[h];
 
-        if (burst_rem > 0) return;
-
-        const int n_h = (int) hashes.size();
-        const int scan_start = std::max(0, n_h - window);
-        int hits = 1;
-        int last_hit = n_h - 1;
-        const int off_cur = sz - ngram_n;
-        for (int j = n_h - 1 - ngram_n; j >= scan_start; --j) {
-            if (hashes[(size_t) j] == h && (last_hit - j) >= ngram_n) {
+        if (burst_rem == 0 && !vec.empty()) {
+            const int min_off = (window > 0) ? std::max(0, off_cur - window) : 0;
+            int hits = 1;
+            int last_hit = off_cur;
+            for (int idx = (int) vec.size() - 1; idx >= 0; --idx) {
+                const int j = vec[(size_t) idx];
+                if (j < min_off) break;
+                if ((last_hit - j) < ngram_n) continue;
                 bool eq = true;
                 for (int k = 0; k < ngram_n; ++k) {
                     if (think_hist[(size_t) (j + k)] != think_hist[(size_t) (off_cur + k)]) {
@@ -382,18 +457,20 @@ struct ThinkLoopGuard {
                     if (hits >= min_repeats) break;
                 }
             }
-        }
 
-        if (hits >= min_repeats) {
-            ++consec_bursts;
-            ++total_bursts;
-            clean_since_burst = 0;
-            if (max_bursts > 0 && consec_bursts > max_bursts) {
-                force_close = true;
-            } else {
-                burst_rem = burst_tokens;
+            if (hits >= min_repeats) {
+                ++consec_bursts;
+                ++total_bursts;
+                clean_since_burst = 0;
+                if (max_bursts > 0 && consec_bursts > max_bursts) {
+                    force_close = true;
+                    long_loop_closed = true;
+                } else {
+                    burst_rem = burst_tokens;
+                }
             }
         }
+        vec.push_back(off_cur);
     }
 };
 
