@@ -50,6 +50,7 @@ void usage() {
         "  --no-vhead-6p2             Disable lossless 6+2 LM head (use Q8S fallback)\n"
         "  --expert-ram-gib <F>       Force ExpertCache host RAM offload (GiB)\n"
         "  --gpu-reserve <MiB>        VRAM headroom reserve per GPU (default: 1024)\n"
+        "  --loop-passes <1..6>       Override runtime looped-core passes (default: GGUF count=3)\n"
         "  --route-out <file.bin>     Save [24][128] uint32 expert route counts\n"
         "  --dump-logits <file.bin>   Dump final-row F32 logits [200058] after prompt\n"
         "  --dump-tokens <file.txt>   Dump generated token IDs (CSV) for parity check\n"
@@ -94,6 +95,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-vhead-6p2") mopts.vhead_6p2 = 0;
         else if (a == "--expert-ram-gib") mopts.expert_ram_gib = std::stod(need());
         else if (a == "--gpu-reserve") mopts.gpu_reserve_mib = std::stoi(need());
+        else if (a == "--loop-passes") mopts.loop_passes_override = std::stoi(need());
         else if (a == "--route-in") route_in = need();
         else if (a == "--route-out") { route_out = need(); eopts.route_count = true; }
         else if (a == "--dump-logits") dump_logits = need();

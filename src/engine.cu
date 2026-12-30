@@ -60,7 +60,9 @@ InklingEngine::InklingEngine(InklingModel& model, const EngineOpts& opts)
         throw std::runtime_error("engine: max_ctx out of range (64..1048576)");
     }
     cards_.resize(NCARD);
-    const size_t total_conv_elems = (size_t) N_VIRT * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN;
+    const int n_virt = m_.hp().n_virt();
+    const int loop_passes = m_.hp().loop_passes;
+    const size_t total_conv_elems = (size_t) n_virt * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN;
     const size_t xq_dim = (size_t) std::max(2 * N_EMB, Q_DIM_CARD);
 
     for (int c = 0; c < NCARD; ++c) {
@@ -154,9 +156,16 @@ InklingEngine::InklingEngine(InklingModel& model, const EngineOpts& opts)
         W.pen_n       = reinterpret_cast<int*>(wmalloc(W, (size_t) INK_MAXT * sizeof(int)));
         W.pen_par     = reinterpret_cast<float*>(wmalloc(W, (size_t) INK_MAXT * 3 * sizeof(float)));
 
-        // KV Cache across all 48 virtual slots (40 SWA-1024 circular + 8 global)
-        for (int v = 0; v < N_VIRT; ++v) {
-            const int ip = phys_layer_of_visit(v);
+        // KV Cache across all n_virt virtual slots (SWA-1024 circular + global)
+        W.kv_cap.assign((size_t) n_virt, 0);
+        W.kv_k16.assign((size_t) n_virt, nullptr);
+        W.kv_v16.assign((size_t) n_virt, nullptr);
+        W.kv_k8.assign((size_t) n_virt, nullptr);
+        W.kv_v8.assign((size_t) n_virt, nullptr);
+        W.kv_ks.assign((size_t) n_virt, nullptr);
+        W.kv_vs.assign((size_t) n_virt, nullptr);
+        for (int v = 0; v < n_virt; ++v) {
+            const int ip = phys_layer_of_visit(v, loop_passes);
             const bool swa = is_swa_phys(ip);
             const int cap = swa ? (SWA_WINDOW + INK_MAXT) : opts_.max_ctx;
             W.kv_cap[v] = cap;
@@ -232,7 +241,7 @@ void InklingEngine::reset() {
     uncommitted_ = false;
     last_skipped_head_ = false;
     const size_t total_conv_bytes =
-        (size_t) N_VIRT * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN * sizeof(float);
+        (size_t) m_.hp().n_virt() * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN * sizeof(float);
 
     for (int c = 0; c < NCARD; ++c) {
         auto& W = cards_[(size_t) c];
@@ -251,6 +260,16 @@ void InklingEngine::reset() {
 }
 
 void InklingEngine::dspark_attach(const DSpark& ds) {
+    const int n_virt = m_.hp().n_virt();
+    for (int tl : ds.target_layers()) {
+        if (tl < 0 || tl > n_virt) {
+            throw std::runtime_error(
+                "dspark_attach: drafter target_layer=" + std::to_string(tl) +
+                " exceeds active n_virt=" + std::to_string(n_virt) +
+                " (loop_passes=" + std::to_string(m_.hp().loop_passes) +
+                "); omit --dspark when overriding --loop-passes below trained loop count");
+        }
+    }
     if (ds_ && !ds_states_.empty()) {
         ds_->free_state(ds_states_);
     }
@@ -326,7 +345,7 @@ PrefixCheckpoint InklingEngine::save_prefix_checkpoint(const std::vector<int>& c
     ckpt.dspark_synced = (ds_ != nullptr && !ds_states_.empty());
 
     const size_t total_conv_floats =
-        (size_t) N_VIRT * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN;
+        (size_t) m_.hp().n_virt() * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN;
     ckpt.conv_state.resize(NCARD);
     if (ckpt.dspark_synced) ckpt.ds_f_rnn.resize(NCARD);
 
@@ -359,7 +378,7 @@ bool InklingEngine::restore_prefix_checkpoint(const PrefixCheckpoint& ckpt) {
     if (!is_prefix_rewind_swa_safe(ckpt.pos, max_written_pos_)) return false;
     if ((int) ckpt.conv_state.size() != NCARD) return false;
     const size_t total_conv_floats =
-        (size_t) N_VIRT * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN;
+        (size_t) m_.hp().n_virt() * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN;
     for (int c = 0; c < NCARD; ++c) {
         if (ckpt.conv_state[(size_t) c].size() != total_conv_floats) return false;
         if (ds_active && ((int) ckpt.ds_f_rnn.size() != NCARD ||
@@ -448,8 +467,9 @@ void InklingEngine::launch_card_window(int c, int T, bool save_snaps, bool captu
 
     const size_t row_bytes_f32 = (size_t) T * N_EMB * sizeof(float);
     const size_t block_stride  = (size_t) T * N_EMB;
+    const int n_virt = hp.n_virt();
     const size_t total_conv_floats =
-        (size_t) N_VIRT * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN;
+        (size_t) n_virt * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN;
 
     // 1. Copy pre-normed host embeddings to device and compute dynamic global tau[T]
     eck(cudaMemcpyAsync(W.cur, W.host_emb, row_bytes_f32, cudaMemcpyHostToDevice, st), "win upload emb");
@@ -765,8 +785,8 @@ void InklingEngine::launch_card_window(int c, int T, bool save_snaps, bool captu
     eck(cudaMemcpyAsync(W.prelude, W.cur, row_bytes_f32, cudaMemcpyDeviceToDevice, st), "save prelude");
     prelude_n_blocks = n_blocks;  // 1
 
-    // 2. Looped core: 3 passes over phys layers 6..17 (visits 6..41)
-    for (int pass = 0; pass < LOOP_PASSES; ++pass) {
+    // 2. Looped core: hp.loop_passes (default 3, runtime 1..6) over phys layers 6..17
+    for (int pass = 0; pass < hp.loop_passes; ++pass) {
         if (pass > 0) {
             const int bank_start = prelude_n_blocks + 1;
             prev_n_blocks = n_blocks - bank_start;  // 1
@@ -813,13 +833,13 @@ void InklingEngine::launch_card_window(int c, int T, bool save_snaps, bool captu
     if (capture_taps && ds_ && (int) ds_states_.size() > c) {
         const auto& tl = ds_->target_layers();
         for (int k = 0; k < DS_NTAP; ++k) {
-            if (tl[(size_t) k] == N_VIRT) {
+            if (tl[(size_t) k] == n_virt) {
                 eck(cudaMemcpyAsync(ds_states_[(size_t) c].taps[k], W.cur, row_bytes_f32,
-                                    cudaMemcpyDeviceToDevice, st), "capture tap 48");
+                                    cudaMemcpyDeviceToDevice, st), "capture tap n_virt");
             }
         }
     }
-    maybe_dump("result_norm", N_VIRT, W.cur, N_EMB);
+    maybe_dump("result_norm", n_virt, W.cur, N_EMB);
 
     if (use_6p2) {
         if (!skip_head) {
@@ -998,7 +1018,7 @@ void InklingEngine::commit(int keep) {
     // (KV slots at pos_ + keep .. pos_ + last_T_ - 1 are automatically overwritten on next step.)
     if (keep < last_T_) {
         const size_t total_conv_floats =
-            (size_t) N_VIRT * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN;
+            (size_t) m_.hp().n_virt() * CardWork::CONV_CH_CARD * CardWork::CONV_HIST_LEN;
         const size_t bytes = total_conv_floats * sizeof(float);
         for (int c = 0; c < NCARD; ++c) {
             auto& W = cards_[(size_t) c];

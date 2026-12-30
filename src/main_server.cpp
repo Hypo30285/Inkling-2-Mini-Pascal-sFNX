@@ -158,6 +158,9 @@ int main() {
                 mopts.expert_ram_gib = json_num(line, "expert_ram_gib", -1.0);
                 mopts.route_profile_path = json_str(line, "route_profile", "");
                 mopts.devs = json_int_array(line, "devs");
+                if (json_has(line, "loop_passes")) {
+                    mopts.loop_passes_override = (int) json_num(line, "loop_passes", 0);
+                }
 
                 ink::EngineOpts eopts;
                 eopts.max_ctx = (int) json_num(line, "max_ctx", 32768);
@@ -228,6 +231,8 @@ int main() {
                 const auto freem = engine->free_vram_mib();
                 std::ostringstream oss;
                 oss << "{\"ok\":true,\"n_vocab\":" << ink::N_VOCAB_UNPAD
+                    << ",\"loop_passes\":" << model->hp().loop_passes
+                    << ",\"n_virt\":" << model->hp().n_virt()
                     << ",\"ncard\":" << ink::NCARD
                     << ",\"max_ctx\":" << eopts.max_ctx
                     << ",\"kv8\":" << (eopts.kv8 ? "true" : "false")

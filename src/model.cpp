@@ -1090,10 +1090,28 @@ InklingModel::InklingModel(const std::string& gguf_path, const ModelOpts& opts) 
         g_.i("inkling2_loop.expert_used_count") != TOP_K ||
         g_.i("inkling2_loop.expert_feed_forward_length") != FF_EXP ||
         g_.i("inkling2_loop.loop.start") != LOOP_START ||
-        g_.i("inkling2_loop.loop.end") != LOOP_END ||
-        g_.i("inkling2_loop.loop.count") != LOOP_PASSES) {
+        g_.i("inkling2_loop.loop.end") != LOOP_END) {
         throw std::runtime_error("model: GGUF dimensions do not match Inkling-2-Mini geometry");
     }
+    const int gguf_loops = (int) g_.i("inkling2_loop.loop.count");
+    if (gguf_loops < LOOP_PASSES_MIN || gguf_loops > LOOP_PASSES_MAX) {
+        throw std::runtime_error("model: GGUF inkling2_loop.loop.count=" + std::to_string(gguf_loops) +
+                                 " out of supported range 1..6");
+    }
+    int eff_loops = gguf_loops;
+    if (opts.loop_passes_override > 0) {
+        eff_loops = opts.loop_passes_override;
+    } else if (const int env_lp = (int) env_int("INK_LOOP_PASSES", 0); env_lp > 0) {
+        eff_loops = env_lp;
+    }
+    if (eff_loops < LOOP_PASSES_MIN || eff_loops > LOOP_PASSES_MAX) {
+        throw std::runtime_error("model: loop_passes=" + std::to_string(eff_loops) +
+                                 " out of supported range 1..6");
+    }
+    hp_.loop_passes = eff_loops;
+    std::fprintf(stderr, "ink: loop schedule -> %d pass(es) over blk.%d..%d (%d virtual layers%s)\n",
+                 hp_.loop_passes, LOOP_START, LOOP_END - 1, hp_.n_virt(),
+                 hp_.loop_passes != gguf_loops ? ", runtime override" : "");
 
     hp_.rms_eps             = (float) g_.num("inkling2_loop.attention.layer_norm_rms_epsilon");
     hp_.qk_clip             = (float) g_.num("inkling2_loop.attention.qk_clip");
@@ -1593,12 +1611,12 @@ void InklingModel::load_weights(const ModelOpts& opts) {
     }
 
     // Build global hotness order for ExpertCache pre-fill:
-    // weight looped-core layers [6..17] by 3x (executed 3x per token = 75% of virtual depth).
+    // weight looped-core layers [6..17] by loop_passes (default 3x = 75% of virtual depth).
     std::vector<int> exp_order(N_PHYS * N_EXP);
     std::iota(exp_order.begin(), exp_order.end(), 0);
     std::stable_sort(exp_order.begin(), exp_order.end(), [&](int a, int b) {
-        const uint64_t sa = ecache_priority_score(a / N_EXP, route_prio[a]);
-        const uint64_t sb = ecache_priority_score(b / N_EXP, route_prio[b]);
+        const uint64_t sa = ecache_priority_score(a / N_EXP, route_prio[a], hp_.loop_passes);
+        const uint64_t sb = ecache_priority_score(b / N_EXP, route_prio[b], hp_.loop_passes);
         return sa > sb;
     });
 
@@ -1850,7 +1868,8 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                                 slot_of_h[idx] = slot_i;
                                 owner_h[slot_i] = idx;
                                 const int ip_i = idx / N_EXP;
-                                ref_h[slot_i] = (ip_i >= LOOP_START && ip_i < LOOP_END) ? 3u : 1u;
+                                const unsigned char core_ref = (unsigned char) std::min(3, std::max(1, hp_.loop_passes));
+                                ref_h[slot_i] = (ip_i >= LOOP_START && ip_i < LOOP_END) ? core_ref : 1u;
                             }
                             s += run_len;
                         }

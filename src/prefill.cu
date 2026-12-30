@@ -521,8 +521,8 @@ void InklingEngine::launch_card_prefill_chunk(int c, int pos0, int C, const floa
     pf_ck(cudaMemcpyAsync(pf.prelude, pf.cur, row_bytes_f32, cudaMemcpyDeviceToDevice, st), "save prelude");
     prelude_n_blocks = n_blocks;  // 1 (block_bank[0] = norm(emb))
 
-    // 2. Looped core: 3 passes over phys layers 6..17 (visits 6..41)
-    for (int pass = 0; pass < LOOP_PASSES; ++pass) {
+    // 2. Looped core: hp.loop_passes (default 3, runtime 1..6) over phys layers 6..17
+    for (int pass = 0; pass < hp.loop_passes; ++pass) {
         if (pass > 0) {
             // Bank of previous pass: blocks after the first core block + unnormalized pass output
             const int bank_start = prelude_n_blocks + 1;
@@ -553,11 +553,12 @@ void InklingEngine::launch_card_prefill_chunk(int c, int pos0, int C, const floa
         ++visit;
     }
 
-    // 4. Final output_norm tap (visit 48) when DSpark is attached
+    // 4. Final output_norm tap (visit n_virt) when DSpark is attached
+    const int n_virt = hp.n_virt();
     if (capture_taps && ds_ && (int) ds_states_.size() > c) {
         const auto& tl = ds_->target_layers();
         for (int k = 0; k < DS_NTAP; ++k) {
-            if (tl[(size_t) k] == N_VIRT) {
+            if (tl[(size_t) k] == n_virt) {
                 attn_res_mix(pf.block_bank, n_blocks, pf.cur, cm.output_res_query,
                              1, pf.ffn_inp, C, st, hp.rms_eps, block_stride, block_stride);
                 rms_norm(pf.ffn_inp, cm.output_norm, ds_states_[(size_t) c].taps[k],
@@ -621,8 +622,9 @@ void InklingEngine::prefill(const std::vector<int>& tokens) {
     std::vector<cudaStream_t> streams(NCARD);
     for (int c = 0; c < NCARD; ++c) streams[(size_t) c] = cards_[(size_t) c].st;
 
+    const int n_virt = m_.hp().n_virt();
     for (int off = 0; off < total; off += chunk_cap) {
-        maybe_clear_rings((unsigned) N_VIRT + 4u);
+        maybe_clear_rings((unsigned) n_virt + 4u);
         const int C = std::min(chunk_cap, total - off);
         const int chunk_pos0 = pos_;
 
@@ -673,7 +675,7 @@ void InklingEngine::prefill(const std::vector<int>& tokens) {
         }
 
         if constexpr (NCARD > 1) {
-            tag_ += (unsigned) N_VIRT + 1u;
+            tag_ += (unsigned) n_virt + 1u;
             check_ring_errors();
         }
 

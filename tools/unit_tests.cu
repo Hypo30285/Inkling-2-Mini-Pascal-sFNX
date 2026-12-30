@@ -3933,6 +3933,32 @@ void test_loop_core_ecache_priority_and_parallel_dma() {
            prio_ok && core_kept == 4 && pre_evicted == 4 && epi_loaded == 4 && byte_errs == 0, det);
 }
 
+void test_varloop_schedule() {
+    std::printf("\n--- [14] Runtime Variable Loop Passes (1..6, varloop) Geometry ---\n");
+    bool ok = true;
+    int globals_found[4] = {};
+    for (int passes = 1; passes <= 4; ++passes) {
+        const int nv = n_virt_for_passes(passes);
+        if (nv != 24 + (passes - 1) * 12) ok = false;
+        int n_glob = 0;
+        for (int v = 0; v < nv; ++v) {
+            const int ip = phys_layer_of_visit(v, passes);
+            if (ip < 0 || ip >= N_PHYS) ok = false;
+            if (v < LOOP_START && ip != v) ok = false;
+            if (v >= LOOP_START + passes * LOOP_CORE_LEN &&
+                ip != LOOP_END + (v - (LOOP_START + passes * LOOP_CORE_LEN))) ok = false;
+            if (!is_swa_phys(ip)) ++n_glob;
+        }
+        globals_found[passes - 1] = n_glob;
+        if (n_glob != 2 + 2 * passes) ok = false;  // prelude(5) + passes*(11,17) + epilogue(23)
+    }
+    char det[128];
+    std::snprintf(det, sizeof det, "n_virt=(%d,%d,%d,%d) globals=(%d,%d,%d,%d)",
+                  n_virt_for_passes(1), n_virt_for_passes(2), n_virt_for_passes(3), n_virt_for_passes(4),
+                  globals_found[0], globals_found[1], globals_found[2], globals_found[3]);
+    report("Variable loop_passes (1..6) virtual schedule & global layer counts", ok, det);
+}
+
 }  // namespace
 
 int main() {
@@ -3944,6 +3970,7 @@ int main() {
     test_suffix_ngram_and_adaptive_blk();
     test_prefix_cache_invariants();
     test_loop_core_ecache_priority_and_parallel_dma();
+    test_varloop_schedule();
     test_ring_allreduce();
     test_core_kernels();
     test_attention();

@@ -26,10 +26,16 @@ constexpr int N_PHYS         = 24;
 constexpr int LOOP_START     = 6;
 constexpr int LOOP_END       = 18;
 constexpr int LOOP_PASSES    = 3;
+constexpr int LOOP_PASSES_MIN = 1;
+constexpr int LOOP_PASSES_MAX = 6;
 constexpr int LOOP_CORE_LEN  = LOOP_END - LOOP_START;                 // 12
-constexpr int N_VIRT         = N_PHYS + (LOOP_PASSES - 1) * LOOP_CORE_LEN; // 48
+constexpr int N_VIRT         = N_PHYS + (LOOP_PASSES - 1) * LOOP_CORE_LEN; // 48 (default 3 passes)
 constexpr int LOOP_GATE_RANK = 64;
 constexpr int LOOP_CTRL_N    = 4;  // 0:Q, 1:K, 2:V, 3:FFN
+
+inline constexpr int n_virt_for_passes(int loop_passes) {
+    return N_PHYS + (loop_passes - 1) * LOOP_CORE_LEN;
+}
 
 constexpr int N_HEAD         = 24;
 constexpr int N_HEAD_KV      = 8;
@@ -70,13 +76,13 @@ constexpr int vocab_hi(int n, int c) {
     return (int) (((int64_t) (c + 1) * N_VOCAB_PAD) / n);
 }
 
-// Physical layer mapping for virtual visit [0..47]
-inline constexpr int phys_layer_of_visit(int visit) {
+// Physical layer mapping for virtual visit [0 .. n_virt_for_passes(loop_passes)-1]
+inline constexpr int phys_layer_of_visit(int visit, int loop_passes = LOOP_PASSES) {
     if (visit < LOOP_START) return visit;
-    if (visit < LOOP_START + LOOP_PASSES * LOOP_CORE_LEN) {
+    if (visit < LOOP_START + loop_passes * LOOP_CORE_LEN) {
         return LOOP_START + (visit - LOOP_START) % LOOP_CORE_LEN;
     }
-    return LOOP_END + (visit - (LOOP_START + LOOP_PASSES * LOOP_CORE_LEN));
+    return LOOP_END + (visit - (LOOP_START + loop_passes * LOOP_CORE_LEN));
 }
 
 // Physical layer global vs SWA pattern (5, 11, 17, 23 are global full-attention)
@@ -268,6 +274,8 @@ struct InklingHparams {
     float expert_weights_scale = 8.0f;
     float final_logit_softcap = 30.0f;
     int eos_token_id = 200006;
+    int loop_passes = LOOP_PASSES;
+    int n_virt() const { return n_virt_for_passes(loop_passes); }
 };
 
 struct ModelOpts {
@@ -280,6 +288,7 @@ struct ModelOpts {
     int vhead_6p2 = -1;                 // -1=env INK_VHEAD_6P2 (default 1), 0=Q8S fallback, 1=force 6+2
     bool vhead_clusters = false;        // build/load spherical k-means clusters per card (DSpark FASTHEAD)
     int vhead_n_clusters = 1024;        // target spherical k-means clusters per card
+    int loop_passes_override = 0;       // 0=GGUF default (or INK_LOOP_PASSES), 1..6=runtime varloop override
 };
 
 class InklingModel {

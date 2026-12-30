@@ -113,25 +113,24 @@ struct CardWork {
     int* pen_n = nullptr;               // [INK_MAXT]
     float* pen_par = nullptr;           // [INK_MAXT * 3] {repeat, freq, present}
 
-    // KV Cache across all 48 virtual slots:
-    //   - 40 SWA slots: circular [SWA_WINDOW + INK_MAXT, KV_DIM_CARD]
-    //   - 8 Global slots: [max_ctx, KV_DIM_CARD]
+    // KV Cache across all n_virt virtual slots (dynamically sized for hp_.loop_passes in 1..6;
+    // default 3 passes = 48 virtual slots: 40 SWA-1024 circular + 8 global).
     // FP16 mode uses kv_k16/kv_v16; KV8 mode uses kv_k8/kv_v8 + kv_ks/kv_vs!
     bool kv8 = false;
-    int kv_cap[N_VIRT] = {};
-    __half* kv_k16[N_VIRT] = {};
-    __half* kv_v16[N_VIRT] = {};
-    int8_t* kv_k8[N_VIRT] = {};
-    int8_t* kv_v8[N_VIRT] = {};
-    __half* kv_ks[N_VIRT] = {};         // per-head fp16 scale [cap * NKV_CARD]
-    __half* kv_vs[N_VIRT] = {};
+    std::vector<int> kv_cap;
+    std::vector<__half*> kv_k16;
+    std::vector<__half*> kv_v16;
+    std::vector<int8_t*> kv_k8;
+    std::vector<int8_t*> kv_v8;
+    std::vector<__half*> kv_ks;         // per-head fp16 scale [cap * NKV_CARD]
+    std::vector<__half*> kv_vs;
 
-    // Short-conv recurrent state across all 48 virtual slots (3 history tokens per channel):
+    // Short-conv recurrent state across all n_virt virtual slots (3 history tokens per channel):
     // Channels per slot: K (KV_DIM_CARD) + V (KV_DIM_CARD) + attn_post (N_EMB) + ffn_post (N_EMB)
     static constexpr int CONV_HIST_LEN = SCONV_K - 1;  // 3
     static constexpr int CONV_CH_CARD = 2 * KV_DIM_CARD + 2 * N_EMB;
-    float* conv_state = nullptr;        // [N_VIRT * CONV_CH_CARD * CONV_HIST_LEN]
-    // Speculative rollback snapshots: stores state after each window token [INK_MAXT][N_VIRT * CONV_CH_CARD * 3]
+    float* conv_state = nullptr;        // [n_virt * CONV_CH_CARD * CONV_HIST_LEN]
+    // Speculative rollback snapshots: stores state after each window token [INK_MAXT][n_virt * CONV_CH_CARD * 3]
     float* conv_snap = nullptr;
 
     // Control words updated before graph launch: [0]=pos0, [1]=ring_tag
