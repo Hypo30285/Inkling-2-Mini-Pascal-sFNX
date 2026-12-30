@@ -95,7 +95,7 @@ sass-check: bin/ink_run
 	  test "$$(echo $$arches | tr -s ' ' | sed 's/^ //;s/ $$//')" = "sm_61"; \
 	  mma=$$($(CUOBJDUMP) --dump-sass bin/ink_run | grep -cE '\b(HMMA|IMMA|BMMA|DMMA|QGMMA)\b' || true); \
 	  f16x2=$$($(CUOBJDUMP) --dump-sass bin/ink_run | grep -cE '\b(HFMA2|HMUL2|HADD2)\b' || true); \
-	  dp4a=$$($(CUOBJDUMP) --dump-sass bin/ink_run | grep -cE '\bIDP4A\b' || true); \
+	  dp4a=$$($(CUOBJDUMP) --dump-sass bin/ink_run | grep -cE '\b(IDP4A|IDP\.4A)\b' || true); \
 	  echo "SASS: HMMA/IMMA=$$mma HFMA2/HMUL2/HADD2=$$f16x2 IDP4A=$$dp4a"; \
 	  test "$$mma" -eq 0 && test "$$f16x2" -eq 0 && test "$$dp4a" -gt 0; \
 	else \

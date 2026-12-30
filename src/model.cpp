@@ -1007,7 +1007,17 @@ InklingModel::~InklingModel() {
         cudaSetDevice(cm.dev);
         for (void* p : cm.dev_allocs) cudaFree(p);
         for (void* p : cm.host_allocs) cudaFreeHost(p);
-        if (cm.ecache.host_backing) cudaFreeHost(cm.ecache.host_backing);
+        for (auto& s : cm.ecache_slabs) {
+            if (!s.base) continue;
+            if (s.registered) {
+                if (cudaHostUnregister(s.base) != cudaSuccess) (void) cudaGetLastError();
+                s.registered = false;
+            }
+            std::free(s.base);
+            s.base = nullptr;
+            s.bytes = 0;
+        }
+        cm.ecache_slabs.clear();
     }
 }
 
@@ -1393,48 +1403,106 @@ void InklingModel::load_weights(const ModelOpts& opts) {
 
                 if (!use_ecache) {
                     cm.uses_ecache = false;
+                    // Reusable page-aligned pinned host staging buffer + async H2D DMA stream
+                    size_t max_stage_bytes = 0;
                     for (int ip = 0; ip < N_PHYS; ++ip) {
-                        auto& L = cm.layers[ip];
-                        const Tensor& t_gu = g_.t(layer_name(ip, "ffn_gate_up_exps.weight"));
-                        const Tensor& t_dn = g_.t(layer_name(ip, "ffn_down_exps.weight"));
-                        const size_t gub = pack_expert_gu_bytes(t_gu.type, ffs_c);
-                        const size_t dnb = pack_expert_dn_bytes(t_dn.type, ffs_c);
-                        std::vector<uint8_t> h_gu((size_t) N_EXP * gub);
-                        std::vector<uint8_t> h_dn((size_t) N_EXP * dnb);
-                        {
-                            constexpr int NW = 4;
-                            std::vector<std::thread> pw;
-                            pw.reserve(NW);
-                            for (int w = 0; w < NW; ++w) {
-                                const int e0 = (w * N_EXP) / NW;
-                                const int e1 = ((w + 1) * N_EXP) / NW;
-                                pw.emplace_back([&, e0, e1]() {
-                                    for (int e = e0; e < e1; ++e) {
-                                        pack_expert_gu(t_gu, e, ff0_c, ffs_c, h_gu.data() + (size_t) e * gub);
-                                        pack_expert_dn(t_dn, e, ff0_c, ffs_c, h_dn.data() + (size_t) e * dnb);
-                                    }
-                                });
-                            }
-                            for (auto& wt : pw) wt.join();
-                        }
-                        L.gate_up_exps.type = t_gu.type;
-                        L.gate_up_exps.n_in = N_EMB;
-                        L.gate_up_exps.n_out = 2 * ffs_c;
-                        L.gate_up_exps.row_bytes = t_gu.row_bytes();
-                        L.gate_up_exps.exp_stride = gub;
-                        L.gate_up_exps.split_packed = (t_gu.type == T_Q8_0);
-                        L.gate_up_exps.p = dev_alloc(cm, h_gu.size());
-                        ck(cudaMemcpy(L.gate_up_exps.p, h_gu.data(), h_gu.size(), cudaMemcpyHostToDevice), "upload gu_exps");
-
-                        L.down_exps.type = t_dn.type;
-                        L.down_exps.n_in = ffs_c;
-                        L.down_exps.n_out = N_EMB;
-                        L.down_exps.row_bytes = t_dn.row_bytes();
-                        L.down_exps.exp_stride = dnb;
-                        L.down_exps.split_packed = true;
-                        L.down_exps.p = dev_alloc(cm, h_dn.size());
-                        ck(cudaMemcpy(L.down_exps.p, h_dn.data(), h_dn.size(), cudaMemcpyHostToDevice), "upload dn_exps");
+                        const size_t gub = pack_expert_gu_bytes(g_.t(layer_name(ip, "ffn_gate_up_exps.weight")).type, ffs_c);
+                        const size_t dnb = pack_expert_dn_bytes(g_.t(layer_name(ip, "ffn_down_exps.weight")).type, ffs_c);
+                        max_stage_bytes = std::max(max_stage_bytes, (size_t) N_EXP * std::max(gub, dnb));
                     }
+                    const size_t stage_alloc = (max_stage_bytes + 4095ull) & ~4095ull;
+                    uint8_t* h_stage_gu = nullptr;
+                    uint8_t* h_stage_dn = nullptr;
+                    bool gu_pinned = false, dn_pinned = false;
+                    auto alloc_stage = [&](uint8_t*& ptr, bool& pinned) {
+                        void* p = nullptr;
+                        if (stage_alloc > 0 && posix_memalign(&p, 4096, stage_alloc) == 0 && p) {
+                            ptr = reinterpret_cast<uint8_t*>(p);
+                            if (cudaHostRegister(ptr, stage_alloc, cudaHostRegisterDefault) == cudaSuccess) {
+                                pinned = true;
+                            } else {
+                                (void) cudaGetLastError();
+                            }
+                        }
+                    };
+                    alloc_stage(h_stage_gu, gu_pinned);
+                    alloc_stage(h_stage_dn, dn_pinned);
+                    cudaStream_t upload_st = nullptr;
+                    ck(cudaStreamCreateWithFlags(&upload_st, cudaStreamNonBlocking), "create moe upload stream");
+
+                    auto cleanup_stage = [&]() {
+                        if (upload_st) {
+                            (void) cudaStreamSynchronize(upload_st);
+                            (void) cudaStreamDestroy(upload_st);
+                            upload_st = nullptr;
+                        }
+                        if (h_stage_gu) {
+                            if (gu_pinned) { (void) cudaHostUnregister(h_stage_gu); (void) cudaGetLastError(); }
+                            std::free(h_stage_gu);
+                            h_stage_gu = nullptr;
+                        }
+                        if (h_stage_dn) {
+                            if (dn_pinned) { (void) cudaHostUnregister(h_stage_dn); (void) cudaGetLastError(); }
+                            std::free(h_stage_dn);
+                            h_stage_dn = nullptr;
+                        }
+                    };
+                    try {
+                        std::vector<uint8_t> fb_gu, fb_dn;
+                        for (int ip = 0; ip < N_PHYS; ++ip) {
+                            auto& L = cm.layers[ip];
+                            const Tensor& t_gu = g_.t(layer_name(ip, "ffn_gate_up_exps.weight"));
+                            const Tensor& t_dn = g_.t(layer_name(ip, "ffn_down_exps.weight"));
+                            const size_t gub = pack_expert_gu_bytes(t_gu.type, ffs_c);
+                            const size_t dnb = pack_expert_dn_bytes(t_dn.type, ffs_c);
+                            const size_t gu_tot = (size_t) N_EXP * gub;
+                            const size_t dn_tot = (size_t) N_EXP * dnb;
+                            // Wait for prior layer's async H2D DMA before refilling the reusable pinned staging buffers
+                            if (ip > 0) ck(cudaStreamSynchronize(upload_st), "sync prior moe upload");
+                            uint8_t* gu_buf = h_stage_gu;
+                            uint8_t* dn_buf = h_stage_dn;
+                            if (!gu_buf) { fb_gu.resize(gu_tot); gu_buf = fb_gu.data(); }
+                            if (!dn_buf) { fb_dn.resize(dn_tot); dn_buf = fb_dn.data(); }
+                            {
+                                constexpr int NW = 4;
+                                std::vector<std::thread> pw;
+                                pw.reserve(NW);
+                                for (int w = 0; w < NW; ++w) {
+                                    const int e0 = (w * N_EXP) / NW;
+                                    const int e1 = ((w + 1) * N_EXP) / NW;
+                                    pw.emplace_back([&, e0, e1]() {
+                                        for (int e = e0; e < e1; ++e) {
+                                            pack_expert_gu(t_gu, e, ff0_c, ffs_c, gu_buf + (size_t) e * gub);
+                                            pack_expert_dn(t_dn, e, ff0_c, ffs_c, dn_buf + (size_t) e * dnb);
+                                        }
+                                    });
+                                }
+                                for (auto& wt : pw) wt.join();
+                            }
+                            L.gate_up_exps.type = t_gu.type;
+                            L.gate_up_exps.n_in = N_EMB;
+                            L.gate_up_exps.n_out = 2 * ffs_c;
+                            L.gate_up_exps.row_bytes = t_gu.row_bytes();
+                            L.gate_up_exps.exp_stride = gub;
+                            L.gate_up_exps.split_packed = (t_gu.type == T_Q8_0);
+                            L.gate_up_exps.p = dev_alloc(cm, gu_tot);
+                            ck(cudaMemcpyAsync(L.gate_up_exps.p, gu_buf, gu_tot, cudaMemcpyHostToDevice, upload_st), "upload gu_exps");
+
+                            L.down_exps.type = t_dn.type;
+                            L.down_exps.n_in = ffs_c;
+                            L.down_exps.n_out = N_EMB;
+                            L.down_exps.row_bytes = t_dn.row_bytes();
+                            L.down_exps.exp_stride = dnb;
+                            L.down_exps.split_packed = true;
+                            L.down_exps.p = dev_alloc(cm, dn_tot);
+                            ck(cudaMemcpyAsync(L.down_exps.p, dn_buf, dn_tot, cudaMemcpyHostToDevice, upload_st), "upload dn_exps");
+                        }
+                        ck(cudaStreamSynchronize(upload_st), "sync final moe upload");
+                    } catch (...) {
+                        cleanup_stage();
+                        throw;
+                    }
+                    cleanup_stage();
                 } else {
                     cm.uses_ecache = true;
                     auto& ec = cm.ecache;
@@ -1443,10 +1511,42 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                     ec.dn_off = dn_off_aligned;
                     const size_t total_exps = N_PHYS * N_EXP;
 
-                    // Pinned UVA host backing holds all packed experts for zero-copy fallback + CLOCK DMA fill
-                    ck(cudaHostAlloc(&ec.host_backing, total_exps * max_slot_bytes,
-                                     cudaHostAllocMapped | cudaHostAllocPortable), "cudaHostAlloc ecache");
-                    uint8_t* hbase = reinterpret_cast<uint8_t*>(ec.host_backing);
+                    // Multi-slab page-aligned bulk-pinned UVA host backing (up to 8 slabs, ~1.5 GiB target/slab)
+                    // Avoids single giant contiguous cudaHostAlloc OOM on fragmented/smaller RAM hosts while
+                    // preserving unified UVA pointers for k_moe_ecache_update and enabling coalesced H2D DMA.
+                    const size_t total_backing_bytes = total_exps * max_slot_bytes;
+                    constexpr size_t kSlabTarget = size_t(3) << 29;  // 1.5 GiB
+                    const int n_slabs = std::clamp<int>(
+                        (int) ((total_backing_bytes + kSlabTarget - 1) / kSlabTarget), 1, 8);
+                    const size_t exps_per_slab = (total_exps + (size_t) n_slabs - 1) / (size_t) n_slabs;
+                    std::vector<uint8_t*> slot_ptrs(total_exps, nullptr);
+                    cm.ecache_slabs.reserve((size_t) n_slabs);
+                    size_t pinned_total = 0;
+                    for (int si = 0; si < n_slabs; ++si) {
+                        const size_t i0 = (size_t) si * exps_per_slab;
+                        if (i0 >= total_exps) break;
+                        const size_t i1 = std::min(total_exps, i0 + exps_per_slab);
+                        const size_t slab_bytes = ((i1 - i0) * max_slot_bytes + 4095ull) & ~4095ull;
+                        void* p = nullptr;
+                        if (posix_memalign(&p, 4096, slab_bytes) != 0 || !p) {
+                            throw std::runtime_error("posix_memalign failed for ExpertCache bulk-pin slab");
+                        }
+                        PinnedSlab slab{};
+                        slab.base = reinterpret_cast<uint8_t*>(p);
+                        slab.bytes = slab_bytes;
+                        const cudaError_t reg = cudaHostRegister(
+                            slab.base, slab.bytes, cudaHostRegisterMapped | cudaHostRegisterPortable);
+                        if (reg != cudaSuccess) {
+                            std::free(slab.base);
+                            ck(reg, "cudaHostRegister ecache slab");
+                        }
+                        slab.registered = true;
+                        cm.ecache_slabs.push_back(slab);
+                        pinned_total += slab.bytes;
+                        for (size_t idx = i0; idx < i1; ++idx) {
+                            slot_ptrs[idx] = slab.base + (idx - i0) * max_slot_bytes;
+                        }
+                    }
 
                     std::vector<const char*> h_gu_ptrs(total_exps);
                     std::vector<const char*> h_dn_ptrs(total_exps);
@@ -1462,7 +1562,7 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                             pw.emplace_back([&, e0, e1]() {
                                 for (int e = e0; e < e1; ++e) {
                                     const size_t idx = (size_t) ip * N_EXP + (size_t) e;
-                                    uint8_t* slot_h = hbase + idx * max_slot_bytes;
+                                    uint8_t* slot_h = slot_ptrs[idx];
                                     pack_expert_gu(t_gu, e, ff0_c, ffs_c, slot_h);
                                     pack_expert_dn(t_dn, e, ff0_c, ffs_c, slot_h + dn_off_aligned);
                                     h_gu_ptrs[idx] = reinterpret_cast<const char*>(slot_h);
@@ -1480,16 +1580,57 @@ void InklingModel::load_weights(const ModelOpts& opts) {
                     std::vector<int> owner_h((size_t) ecache_slots, -1);
                     std::vector<unsigned char> ref_h((size_t) ecache_slots, 0);
 
-                    // Pre-fill hottest ecache_slots into VRAM
-                    for (int s = 0; s < ecache_slots; ++s) {
-                        const int idx = exp_order[s];
-                        char* dst_v = ec.vram_pool + (size_t) s * max_slot_bytes;
-                        ck(cudaMemcpy(dst_v, hbase + (size_t) idx * max_slot_bytes,
-                                      max_slot_bytes, cudaMemcpyHostToDevice), "prefill ecache slot");
-                        ep_gu_h[idx] = dst_v;
-                        ep_dn_h[idx] = dst_v + dn_off_aligned;
-                        slot_of_h[idx] = s;
-                        owner_h[s] = idx;
+                    // Sort hottest ecache_slots by ascending slab address so contiguous runs coalesce into
+                    // minimal async H2D DMA bursts instead of ecache_slots individual synchronous cudaMemcpy calls.
+                    std::vector<int> hot_ids(exp_order.begin(), exp_order.begin() + ecache_slots);
+                    std::sort(hot_ids.begin(), hot_ids.end(), [&](int a, int b) {
+                        return reinterpret_cast<uintptr_t>(slot_ptrs[(size_t) a]) <
+                               reinterpret_cast<uintptr_t>(slot_ptrs[(size_t) b]);
+                    });
+
+                    cudaStream_t upload_st = nullptr;
+                    ck(cudaStreamCreateWithFlags(&upload_st, cudaStreamNonBlocking), "create ecache upload stream");
+                    int n_dma_bursts = 0;
+                    try {
+                        int s = 0;
+                        while (s < ecache_slots) {
+                            const int run_s0 = s;
+                            const uint8_t* run_src = slot_ptrs[(size_t) hot_ids[s]];
+                            int run_len = 1;
+                            while (s + run_len < ecache_slots &&
+                                   slot_ptrs[(size_t) hot_ids[s + run_len]] ==
+                                       run_src + (size_t) run_len * max_slot_bytes) {
+                                ++run_len;
+                            }
+                            char* dst_v = ec.vram_pool + (size_t) run_s0 * max_slot_bytes;
+                            ck(cudaMemcpyAsync(dst_v, run_src, (size_t) run_len * max_slot_bytes,
+                                               cudaMemcpyHostToDevice, upload_st),
+                               "prefill ecache coalesced DMA");
+                            ++n_dma_bursts;
+                            for (int k = 0; k < run_len; ++k) {
+                                const int slot_i = run_s0 + k;
+                                const int idx = hot_ids[slot_i];
+                                char* sv = ec.vram_pool + (size_t) slot_i * max_slot_bytes;
+                                ep_gu_h[idx] = sv;
+                                ep_dn_h[idx] = sv + dn_off_aligned;
+                                slot_of_h[idx] = slot_i;
+                                owner_h[slot_i] = idx;
+                            }
+                            s += run_len;
+                        }
+                        ck(cudaStreamSynchronize(upload_st), "sync ecache prefill DMA");
+                    } catch (...) {
+                        (void) cudaStreamDestroy(upload_st);
+                        throw;
+                    }
+                    ck(cudaStreamDestroy(upload_st), "destroy ecache upload stream");
+                    if (c == 0) {
+                        std::fprintf(stderr,
+                                     "ink: ExpertCache bulk-pin -> %zu slab(s) (%.2f GiB/card), "
+                                     "prefill coalesced %d slots into %d H2D DMA burst(s)\n",
+                                     cm.ecache_slabs.size(),
+                                     (double) pinned_total / (1024.0 * 1024.0 * 1024.0),
+                                     ecache_slots, n_dma_bursts);
                     }
 
                     ec.ep_gu   = reinterpret_cast<const char**>(dev_alloc(cm, total_exps * sizeof(char*)));

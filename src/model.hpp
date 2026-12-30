@@ -153,7 +153,12 @@ struct ExpertCache {
     int* owner = nullptr;         // [n_slots] (layer * N_EXP + exp) or -1
     unsigned char* ref = nullptr; // [n_slots] CLOCK reference bit
     int* hand = nullptr;          // [1] CLOCK hand
-    void* host_backing = nullptr; // cudaMallocHost backing block (freed on destructor)
+};
+
+struct PinnedSlab {
+    uint8_t* base = nullptr;
+    size_t bytes = 0;
+    bool registered = false;
 };
 
 struct LoopCtrlW {
@@ -237,6 +242,7 @@ struct CardModel {
 
     std::vector<void*> dev_allocs;
     std::vector<void*> host_allocs;
+    std::vector<PinnedSlab> ecache_slabs;
 };
 
 struct InklingHparams {

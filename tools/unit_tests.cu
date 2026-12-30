@@ -1342,11 +1342,12 @@ void test_moe() {
             ec.n_slots = 6;
             ec.dn_off = (exp_bytes + 255) & ~255ull;
             ec.slot_bytes = ec.dn_off + 256;
-            ck(cudaHostAlloc(&ec.host_backing, (size_t) N_EXP * ec.slot_bytes, cudaHostAllocMapped | cudaHostAllocPortable), "ha");
-            std::memset(ec.host_backing, 0, (size_t) N_EXP * ec.slot_bytes);
+            void* host_backing = nullptr;
+            ck(cudaHostAlloc(&host_backing, (size_t) N_EXP * ec.slot_bytes, cudaHostAllocMapped | cudaHostAllocPortable), "ha");
+            std::memset(host_backing, 0, (size_t) N_EXP * ec.slot_bytes);
             std::vector<const char*> h_gu_p(N_EXP, nullptr), h_dn_p(N_EXP, nullptr);
             for (int e = 0; e < N_TEST_EXP; ++e) {
-                uint8_t* p = reinterpret_cast<uint8_t*>(ec.host_backing) + (size_t) e * ec.slot_bytes;
+                uint8_t* p = reinterpret_cast<uint8_t*>(host_backing) + (size_t) e * ec.slot_bytes;
                 std::memcpy(p, h_exps.data() + (size_t) e * exp_bytes, exp_bytes);
                 h_gu_p[e] = reinterpret_cast<const char*>(p);
                 h_dn_p[e] = reinterpret_cast<const char*>(p + ec.dn_off);
@@ -1391,7 +1392,7 @@ void test_moe() {
             cudaFree(ec.vram_pool); cudaFree(ec.ep_gu); cudaFree(ec.ep_dn);
             cudaFree(const_cast<const char**>(ec.host_gu)); cudaFree(const_cast<const char**>(ec.host_dn));
             cudaFree(ec.slot_of); cudaFree(ec.owner); cudaFree(ec.ref); cudaFree(ec.hand);
-            cudaFreeHost(ec.host_backing);
+            cudaFreeHost(host_backing);
         }
 
         std::vector<float> got_gu((size_t) T * TOP_K * n_out);
