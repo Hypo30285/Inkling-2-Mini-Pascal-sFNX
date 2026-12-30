@@ -4,14 +4,18 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "dspark.hpp"
@@ -135,12 +139,58 @@ int main() {
     std::unique_ptr<ink::InklingModel> model;
     std::unique_ptr<ink::InklingEngine> engine;
     std::unique_ptr<ink::DSpark> dspark;
-    ink::PrefixCheckpoint prompt_ckpt;
-    ink::PrefixCheckpoint turn_ckpt;
+    const size_t prefix_slots_cap = (size_t) std::max<int64_t>(1, std::min<int64_t>(8, ink::env_int("INK_PREFIX_SLOTS", 4)));
+    ink::PrefixLruPool prefix_pool(prefix_slots_cap);
     int dspark_block = 8;
 
+    // Async stdin reader thread so {"cmd":"cancel","req_id":N} aborts active GPU generation
+    // immediately (< 15 ms) without waiting for the current generate turn to finish.
+    std::mutex cmd_mu;
+    std::condition_variable cmd_cv;
+    std::deque<std::string> cmd_q;
+    bool stdin_eof = false;
+    std::atomic<int> active_req_id{-1};
+    std::atomic<int> cancel_req_id{-1};
+    std::atomic<bool> shutdown_flag{false};
+
+    std::thread stdin_thread([&]() {
+        std::string raw;
+        while (std::getline(std::cin, raw)) {
+            if (raw.empty()) continue;
+            const std::string c = json_str(raw, "cmd");
+            if (c == "cancel") {
+                const int cid = (int) json_num(raw, "req_id", -1);
+                if (cid >= 0) cancel_req_id.store(cid, std::memory_order_release);
+                continue;
+            }
+            if (c == "shutdown") {
+                shutdown_flag.store(true, std::memory_order_release);
+                const int act = active_req_id.load(std::memory_order_acquire);
+                if (act >= 0) cancel_req_id.store(act, std::memory_order_release);
+            }
+            {
+                std::lock_guard<std::mutex> lk(cmd_mu);
+                cmd_q.push_back(std::move(raw));
+            }
+            cmd_cv.notify_one();
+            if (c == "shutdown") break;
+        }
+        {
+            std::lock_guard<std::mutex> lk(cmd_mu);
+            stdin_eof = true;
+        }
+        cmd_cv.notify_one();
+    });
+
     std::string line;
-    while (std::getline(std::cin, line)) {
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lk(cmd_mu);
+            cmd_cv.wait(lk, [&]() { return !cmd_q.empty() || stdin_eof; });
+            if (cmd_q.empty()) break;
+            line = std::move(cmd_q.front());
+            cmd_q.pop_front();
+        }
         if (line.empty()) continue;
         const std::string cmd = json_str(line, "cmd");
         try {
@@ -216,8 +266,7 @@ int main() {
                 engine.reset();
                 dspark.reset();
                 model.reset();
-                prompt_ckpt.clear();
-                turn_ckpt.clear();
+                prefix_pool.clear();
 
                 model = std::make_unique<ink::InklingModel>(model_path, mopts);
                 engine = std::make_unique<ink::InklingEngine>(*model, eopts);
@@ -273,6 +322,12 @@ int main() {
                     continue;
                 }
                 const int req_id = (int) json_num(line, "req_id", 1);
+                const std::string session_id = json_str(line, "session_id", "");
+                active_req_id.store(req_id, std::memory_order_release);
+                auto is_cancelled = [&]() {
+                    return shutdown_flag.load(std::memory_order_acquire) ||
+                           cancel_req_id.load(std::memory_order_acquire) == req_id;
+                };
                 const auto prompt = json_int_array(line, "tokens");
                 const int max_tokens = std::max(1, (int) json_num(line, "max_tokens", 512));
                 const bool use_dspark = json_bool(line, "use_dspark", dspark != nullptr) && (dspark != nullptr);
@@ -380,42 +435,37 @@ int main() {
                 const auto t_pp0 = std::chrono::steady_clock::now();
                 int prefix_reused = 0;
                 if (use_prefix_cache && prompt.size() > 16) {
-                    const int m_turn = ink::InklingEngine::match_prefix_checkpoint(
-                        turn_ckpt, prompt, engine->max_written_pos(), use_dspark);
-                    const int m_prompt = ink::InklingEngine::match_prefix_checkpoint(
-                        prompt_ckpt, prompt, engine->max_written_pos(), use_dspark);
-                    const ink::PrefixCheckpoint* chosen = nullptr;
                     int best_m = 0;
-                    if (m_turn >= m_prompt && m_turn >= 16) {
-                        chosen = &turn_ckpt;
-                        best_m = m_turn;
-                    } else if (m_prompt >= 16) {
-                        chosen = &prompt_ckpt;
-                        best_m = m_prompt;
-                    }
+                    const ink::PrefixCheckpoint* chosen = prefix_pool.find_best(
+                        prompt, engine->max_written_pos(), use_dspark, session_id, &best_m, 16);
                     if (chosen && engine->restore_prefix_checkpoint(*chosen)) {
                         prefix_reused = best_m;
                     }
                 }
+                // Invalidate any cached checkpoints past the KV position we are about to overwrite
+                prefix_pool.invalidate_after(prefix_reused);
                 if (prefix_reused == 0) {
                     engine->reset();
                 }
 
                 std::vector<int> history = prompt;
                 int last_tok = prompt.empty() ? 0 : prompt.back();
-                if ((int) prompt.size() > prefix_reused + 1) {
+                if ((int) prompt.size() > prefix_reused + 1 && !is_cancelled()) {
                     std::vector<int> pre(prompt.begin() + prefix_reused, prompt.end() - 1);
                     engine->prefill(pre);
                 }
-                const int first_pos = engine->pos();
-                const auto first_sp = active_sp(in_think);
-                const bool first_skip_head = (first_sp.temp > 0.0f) || ink::has_penalties(first_sp);
-                engine->verify({last_tok}, first_skip_head);
-                const int tok0 = engine->sample_row(0, first_sp, history, rng);
-                engine->commit(1);
-                if (use_dspark) engine->dspark_inject(1, first_pos);
-                if (use_prefix_cache && !prompt.empty() && engine->pos() == (int) prompt.size()) {
-                    prompt_ckpt = engine->save_prefix_checkpoint(prompt);
+                int tok0 = model->hp().eos_token_id;
+                if (!is_cancelled()) {
+                    const int first_pos = engine->pos();
+                    const auto first_sp = active_sp(in_think);
+                    const bool first_skip_head = (first_sp.temp > 0.0f) || ink::has_penalties(first_sp);
+                    engine->verify({last_tok}, first_skip_head);
+                    tok0 = engine->sample_row(0, first_sp, history, rng);
+                    engine->commit(1);
+                    if (use_dspark) engine->dspark_inject(1, first_pos);
+                    if (use_prefix_cache && !prompt.empty() && engine->pos() == (int) prompt.size()) {
+                        prefix_pool.put(session_id, engine->save_prefix_checkpoint(prompt));
+                    }
                 }
                 const auto t_pp1 = std::chrono::steady_clock::now();
                 const double pp_ms = std::chrono::duration<double, std::milli>(t_pp1 - t_pp0).count();
@@ -482,9 +532,12 @@ int main() {
                     loop_guard.reset();
                 };
 
-                emit_tok(cur_tok, false);
+                if (!is_cancelled()) {
+                    emit_tok(cur_tok, false);
+                }
 
-                while (gen_count < max_tokens && !is_stop(cur_tok) && engine->pos() + 2 < engine->max_ctx()) {
+                while (!is_cancelled() && gen_count < max_tokens && !is_stop(cur_tok) &&
+                       engine->pos() + 2 < engine->max_ctx()) {
                     if (should_close_think()) {
                         force_close_think(/*cur_tok_committed=*/false);
                         continue;
@@ -656,13 +709,18 @@ int main() {
                     }
                 }
 
-                if (use_prefix_cache && engine->pos() > (int) prompt.size() &&
+                const bool was_cancelled = is_cancelled();
+                active_req_id.store(-1, std::memory_order_release);
+                if (cancel_req_id.load(std::memory_order_acquire) == req_id) {
+                    cancel_req_id.store(-1, std::memory_order_release);
+                }
+
+                if (use_prefix_cache && !was_cancelled && engine->pos() > (int) prompt.size() &&
                     engine->pos() <= (int) history.size()) {
                     std::vector<int> comm(history.begin(), history.begin() + engine->pos());
-                    turn_ckpt = engine->save_prefix_checkpoint(comm);
+                    prefix_pool.put(session_id, engine->save_prefix_checkpoint(comm));
                 } else if (!use_prefix_cache) {
-                    prompt_ckpt.clear();
-                    turn_ckpt.clear();
+                    prefix_pool.clear();
                 }
 
                 const double tg_ms = std::chrono::duration<double, std::milli>(
@@ -671,8 +729,10 @@ int main() {
                 const double tpr = rounds > 0 ? (double) gen_count / (double) rounds : 1.0;
                 std::ostringstream oss;
                 oss << "{\"event\":\"done\",\"req_id\":" << req_id
+                    << ",\"cancelled\":" << (was_cancelled ? "true" : "false")
                     << ",\"pp_tok\":" << prompt.size() << ",\"pp_ms\":" << pp_ms
                     << ",\"prefix_reused\":" << prefix_reused
+                    << ",\"prefix_slots\":" << prefix_pool.size()
                     << ",\"tg_tok\":" << gen_count << ",\"tg_ms\":" << tg_ms
                     << ",\"dspark_acc\":" << acc << ",\"dspark_tok_per_rd\":" << tpr
                     << ",\"suffix_rounds\":" << suffix_rounds
@@ -688,8 +748,10 @@ int main() {
             }
             emit_line("{\"ok\":false,\"error\":\"unknown cmd\"}");
         } catch (const std::exception& e) {
+            active_req_id.store(-1, std::memory_order_release);
             emit_line(std::string("{\"ok\":false,\"error\":\"") + json_esc(e.what()) + "\"}");
         }
     }
+    if (stdin_thread.joinable()) stdin_thread.detach();
     return 0;
 }

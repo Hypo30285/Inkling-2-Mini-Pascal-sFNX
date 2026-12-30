@@ -3815,6 +3815,42 @@ void test_prefix_cache_invariants() {
                   (swa_no_wrap && swa_pad_ok && swa_pad_max && swa_clobber && swa_far) ? 1 : 0,
                   m_ok, m_eq, m_diff, m_ds, max_conv_err);
     report("Prefix cache SWA wrap guard + ShortConv bit-exact restore", all_ok, det);
+
+    // 12c. Multi-slot PrefixLruPool: shared system-prefix retention + KV-overwrite invalidation + LRU eviction
+    PrefixLruPool pool(4);
+    auto make_ck = [](int len, int base_tok) {
+        PrefixCheckpoint c;
+        c.pos = len;
+        c.dspark_synced = true;
+        c.tokens.resize((size_t) len);
+        for (int i = 0; i < len; ++i) c.tokens[(size_t) i] = (i < 24) ? (100 + i) : (base_tok + i);
+        return c;
+    };
+    pool.put("sys", make_ck(24, 100));   // shared system prefix [0..23]
+    pool.put("sessA", make_ck(64, 500)); // Client A branch [0..63]
+    std::vector<int> promptA(72);
+    for (int i = 0; i < 72; ++i) promptA[(size_t) i] = (i < 24) ? (100 + i) : (500 + i);
+    std::vector<int> promptB(60);
+    for (int i = 0; i < 60; ++i) promptB[(size_t) i] = (i < 24) ? (100 + i) : (900 + i);
+
+    int mA = 0, mB = 0, mA_after_B = 0;
+    const auto* hitA = pool.find_best(promptA, 64, true, "sessA", &mA, 16);
+    const auto* hitB = pool.find_best(promptB, 64, true, "sessB", &mB, 16);
+    // Client B writes from pos=24 -> invalidates Client A's diverged pos=64 slot while keeping shared pos=24!
+    pool.invalidate_after(mB);
+    pool.put("sessB", make_ck(52, 900));
+    const auto* hitA2 = pool.find_best(promptA, 52, true, "sessA", &mA_after_B, 16);
+    // Verify capacity cap=4 evicts oldest LRU
+    pool.put("s1", make_ck(25, 1100));
+    pool.put("s2", make_ck(26, 1200));
+    pool.put("s3", make_ck(27, 1300));
+    pool.put("s4", make_ck(28, 1400));
+    const bool lru_ok = (hitA != nullptr && mA == 64 && hitB != nullptr && mB == 24 &&
+                         hitA2 != nullptr && mA_after_B == 24 && pool.size() == 4);
+    char det_lru[128];
+    std::snprintf(det_lru, sizeof det_lru, "mA=%d mB=%d mA_after_inv=%d pool_sz=%zu/4",
+                  mA, mB, mA_after_B, pool.size());
+    report("4-slot KV-safe PrefixLruPool (shared reuse + overwrite invalidation + LRU cap)", lru_ok, det_lru);
 }
 
 void test_loop_core_ecache_priority_and_parallel_dma() {

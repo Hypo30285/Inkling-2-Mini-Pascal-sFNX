@@ -627,6 +627,8 @@ class EngineIPCClient:
             cmd["adaptive_blk"] = bool(params["adaptive_blk"])
         if params.get("prefix_cache") is not None:
             cmd["prefix_cache"] = bool(params["prefix_cache"])
+        if params.get("session_id"):
+            cmd["session_id"] = str(params["session_id"])
 
         try:
             self._send_json(cmd)
@@ -642,8 +644,11 @@ class EngineIPCClient:
         q: "queue.Queue[Dict[str, Any]]",
     ) -> None:
         mock_toks = params.get("_mock_tokens") or [200001, 200008, 72, 200010, 200001, 200004, 79, 75, 200010, 200006]
+        delay_s = max(0.0, float(params.get("_mock_delay_ms") or 0.0) / 1000.0)
         t0 = time.monotonic()
         for idx, tid in enumerate(mock_toks):
+            if delay_s > 0.0:
+                time.sleep(delay_s)
             q.put({
                 "event": "tok",
                 "req_id": req_id,
@@ -755,6 +760,94 @@ def list_serve_presets() -> List[Dict[str, Any]]:
     return presets
 
 
+class QueueFullError(Exception):
+    """Raised when the concurrent request queue reaches max_queued_requests."""
+
+
+class RequestTicket:
+    def __init__(self, seq: int) -> None:
+        self.seq = seq
+        self.turn_event = threading.Event()
+        self.active = False
+        self.released = False
+
+
+class RequestScheduler:
+    """Bounded FIFO scheduler supporting concurrent HTTP/SSE connections with
+    keep-alive queue-position heartbeats and zero-GPU-cost pre-execution cancel."""
+
+    def __init__(self, max_queued: int = 16) -> None:
+        self.max_queued = max(1, int(max_queued))
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._active: Optional[RequestTicket] = None
+        self._waiters: List[RequestTicket] = []
+        self.total_queued = 0
+        self.total_cancelled = 0
+        self.peak_queue_depth = 0
+
+    def enqueue(self) -> Tuple[RequestTicket, int]:
+        with self._lock:
+            if self._active is not None and len(self._waiters) >= self.max_queued:
+                raise QueueFullError(f"Request queue full ({self.max_queued} pending)")
+            self._seq += 1
+            tk = RequestTicket(self._seq)
+            if self._active is None:
+                self._active = tk
+                tk.active = True
+                tk.turn_event.set()
+                return tk, 0
+            self._waiters.append(tk)
+            self.total_queued += 1
+            pos = len(self._waiters)
+            if pos > self.peak_queue_depth:
+                self.peak_queue_depth = pos
+            return tk, pos
+
+    def position(self, tk: RequestTicket) -> int:
+        with self._lock:
+            if self._active is tk:
+                return 0
+            try:
+                return self._waiters.index(tk) + 1
+            except ValueError:
+                return 0
+
+    def release(self, tk: RequestTicket, cancelled: bool = False) -> None:
+        with self._lock:
+            if tk.released:
+                return
+            tk.released = True
+            if cancelled:
+                self.total_cancelled += 1
+            if self._active is tk:
+                tk.active = False
+                self._active = None
+                while self._waiters:
+                    nxt = self._waiters.pop(0)
+                    if not nxt.released:
+                        self._active = nxt
+                        nxt.active = True
+                        nxt.turn_event.set()
+                        break
+            else:
+                try:
+                    self._waiters.remove(tk)
+                except ValueError:
+                    pass
+
+    def stats(self) -> Dict[str, int]:
+        with self._lock:
+            return {
+                "active": 1 if self._active is not None else 0,
+                "queue_depth": len(self._waiters),
+                "max_queued": self.max_queued,
+                "peak_queue_depth": self.peak_queue_depth,
+                "total_queued": self.total_queued,
+                "total_cancelled": self.total_cancelled,
+            }
+
+
 class InklingServerState:
     def __init__(
         self,
@@ -773,7 +866,7 @@ class InklingServerState:
         self.port = port
         self.started_at = time.time()
         self.model_id = str(config.get("model_name") or (tokenizer.model_name if tokenizer else "inkling-2-mini-pascal"))
-        self.gen_lock = threading.Lock()  # Serializes IPC turns cleanly when batch_lanes == 1
+        self.scheduler = RequestScheduler(max_queued=int(config.get("max_queued_requests", 16)))
 
 
 # ---------------------------------------------------------------------------
@@ -909,6 +1002,9 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
                 "gpus": gpus,
                 "last_timings": ipc.last_timings,
                 "active_requests": ipc.active_requests,
+                "queue_depth": st.scheduler.stats()["queue_depth"],
+                "max_queued_requests": st.scheduler.max_queued,
+                "total_cancelled": st.scheduler.stats()["total_cancelled"],
                 "uptime_s": round(time.time() - st.started_at, 1),
                 "port": st.port,
             })
@@ -985,6 +1081,12 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
                 "# HELP inkling_think_loop_bursts Last turn ThinkLoopGuard escape bursts",
                 "# TYPE inkling_think_loop_bursts gauge",
                 f"inkling_think_loop_bursts {lt.get('think_loop_bursts', 0)}",
+                "# HELP inkling_requests_queued Pending concurrent requests waiting in FIFO queue",
+                "# TYPE inkling_requests_queued gauge",
+                f"inkling_requests_queued {st.scheduler.stats()['queue_depth']}",
+                "# HELP inkling_requests_cancelled_total Total cancelled or client-disconnected requests",
+                "# TYPE inkling_requests_cancelled_total counter",
+                f"inkling_requests_cancelled_total {st.scheduler.stats()['total_cancelled']}",
             ]
             for g in gpus:
                 lbl = f'gpu="{g["index"]}",name="{g["name"]}"'
@@ -1224,10 +1326,13 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
             "suffix_spec": suffix_spec,
             "adaptive_blk": adaptive_blk,
             "prefix_cache": prefix_cache,
+            "session_id": str(body.get("session_id") or self.headers.get("X-Session-Id") or ""),
             "_initial_parser_mode": initial_parser_mode,
         }
         if "_mock_tokens" in body and st.ipc.mock_mode:
             gen_params["_mock_tokens"] = body["_mock_tokens"]
+        if "_mock_delay_ms" in body and st.ipc.mock_mode:
+            gen_params["_mock_delay_ms"] = body["_mock_delay_ms"]
 
         chat_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         created = int(time.time())
@@ -1247,6 +1352,14 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             return False
 
+    def _emit_sse_comment(self, comment: str) -> bool:
+        try:
+            self.wfile.write(f": {comment}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            return True
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return False
+
     def _stream_chat_response(
         self,
         chat_id: str,
@@ -1258,6 +1371,12 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
     ) -> None:
         st = self.state
         assert st.tokenizer is not None
+        try:
+            ticket, init_pos = st.scheduler.enqueue()
+        except QueueFullError as exc:
+            self._send_json(429, {"error": {"message": str(exc), "type": "rate_limit_error"}})
+            return
+
         self.send_response(200)
         self._send_cors_headers()
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1270,8 +1389,19 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
         done_ev: Optional[Dict[str, Any]] = None
         acc_content = ""
         n_gen = 0
+        was_cancelled = False
 
-        with st.gen_lock:
+        try:
+            if init_pos > 0:
+                if not self._emit_sse_comment(f"queued position={init_pos} active=1"):
+                    was_cancelled = True
+                    return
+                while not ticket.turn_event.wait(timeout=1.5):
+                    qpos = st.scheduler.position(ticket)
+                    if not self._emit_sse_comment(f"queued position={qpos} active=1"):
+                        was_cancelled = True
+                        return
+
             req_id, q = st.ipc.generate(prompt_tokens, gen_params)
             try:
                 # Initial role delta
@@ -1283,6 +1413,7 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
                     "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
                 }):
                     st.ipc.cancel(req_id)
+                    was_cancelled = True
                     return
 
                 while True:
@@ -1290,6 +1421,7 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
                         ev = q.get(timeout=300.0)
                     except queue.Empty:
                         st.ipc.cancel(req_id)
+                        was_cancelled = True
                         self._emit_sse({"error": {"message": "Generation timed out"}})
                         break
 
@@ -1358,6 +1490,7 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
                                     break
                         if cancelled:
                             st.ipc.cancel(req_id)
+                            was_cancelled = True
                             return
 
                     elif etype == "done":
@@ -1378,6 +1511,8 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
                         break
             finally:
                 st.ipc.finish_request(req_id, done_ev)
+        finally:
+            st.scheduler.release(ticket, cancelled=was_cancelled)
 
         if n_gen >= gen_params["max_tokens"] and finish_reason == "stop":
             finish_reason = "length"
@@ -1418,7 +1553,19 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
         n_gen = 0
         finish_reason = "stop"
 
-        with st.gen_lock:
+        try:
+            ticket, _ = st.scheduler.enqueue()
+        except QueueFullError as exc:
+            self._send_json(429, {"error": {"message": str(exc), "type": "rate_limit_error"}})
+            return
+
+        was_cancelled = False
+        try:
+            if not ticket.turn_event.wait(timeout=300.0):
+                was_cancelled = True
+                self._send_json(503, {"error": {"message": "Timed out waiting in request queue"}})
+                return
+
             req_id, q = st.ipc.generate(prompt_tokens, gen_params)
             try:
                 while True:
@@ -1426,6 +1573,7 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
                         ev = q.get(timeout=300.0)
                     except queue.Empty:
                         st.ipc.cancel(req_id)
+                        was_cancelled = True
                         self._send_json(504, {"error": {"message": "Generation timed out"}})
                         return
                     etype = ev.get("event")
@@ -1464,6 +1612,8 @@ class InklingHTTPHandler(http.server.BaseHTTPRequestHandler):
                         break
             finally:
                 st.ipc.finish_request(req_id, done_ev)
+        finally:
+            st.scheduler.release(ticket, cancelled=was_cancelled)
 
         content_str = "".join(content_parts)
         for s in stop_seqs:
@@ -1604,6 +1754,63 @@ def run_self_test(gguf_path: Optional[str] = None) -> int:
                 "POST /v1/chat/completions SSE (thinking + content + DSpark timings)",
                 rc_acc == "Compute 2+2=4." and c_acc == "4" and got_done and got_acc > 0.7,
                 f"rc={rc_acc!r}, c={c_acc!r}, dspark_acc={got_acc}",
+            )
+
+            # Concurrent multi-request SSE queue test (2 concurrent clients + queued SSE comment heartbeat)
+            conc_results: List[Dict[str, Any]] = [{}, {}]
+
+            def run_conc(idx: int, delay_ms: int) -> None:
+                body_c = json.dumps({
+                    "model": "inkling-2-mini-pascal-mock",
+                    "stream": True,
+                    "session_id": f"sess-{idx}",
+                    "reasoning_effort": "medium",
+                    "messages": [{"role": "user", "content": f"2+2? #{idx}"}],
+                    "_mock_tokens": mock_seq,
+                    "_mock_delay_ms": delay_ms,
+                }).encode("utf-8")
+                req_c = urllib.request.Request(
+                    f"{base}/v1/chat/completions",
+                    data=body_c,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                saw_q = False
+                c_txt = ""
+                done_c = False
+                with opener.open(req_c, timeout=8) as resp_c:
+                    for raw_l in resp_c:
+                        s = raw_l.decode("utf-8").strip()
+                        if s.startswith(": queued"):
+                            saw_q = True
+                        elif s.startswith("data: "):
+                            d = s[6:]
+                            if d == "[DONE]":
+                                done_c = True
+                                break
+                            o = json.loads(d)
+                            ch0 = (o.get("choices") or [{}])[0].get("delta") or {}
+                            c_txt += ch0.get("content", "")
+                conc_results[idx] = {"done": done_c, "content": c_txt, "queued_comment": saw_q}
+
+            t1 = threading.Thread(target=run_conc, args=(0, 15))
+            t2 = threading.Thread(target=run_conc, args=(1, 5))
+            t1.start()
+            time.sleep(0.03)
+            t2.start()
+            t1.join(timeout=8)
+            t2.join(timeout=8)
+            qstats = state.scheduler.stats()
+            check(
+                "Concurrent multi-request SSE queue (FIFO + keep-alive comment + zero stuck queue)",
+                conc_results[0].get("done") is True
+                and conc_results[1].get("done") is True
+                and conc_results[0].get("content") == "4"
+                and conc_results[1].get("content") == "4"
+                and conc_results[1].get("queued_comment") is True
+                and qstats["queue_depth"] == 0
+                and qstats["total_queued"] >= 1,
+                f"r0={conc_results[0]}, r1={conc_results[1]}, qstats={qstats}",
             )
 
         # VRAM Fit calculator sanity across GP102 & GP104

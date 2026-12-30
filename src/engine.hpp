@@ -176,6 +176,99 @@ struct PrefixCheckpoint {
     }
 };
 
+// Bounded N-slot LRU pool of KV-safe PrefixCheckpoints (default 4 slots in host RAM).
+// Because GPU KV memory is shared across sequential turns, calling invalidate_after(write_pos)
+// before writing new tokens at [write_pos..] guarantees that shared system/tool prefix checkpoints
+// (pos <= write_pos) remain 100% live across interleaved clients while any diverged branch
+// (pos > write_pos) is immediately invalidated with zero risk of cross-client KV corruption.
+class PrefixLruPool {
+public:
+    struct Entry {
+        std::string session_id;
+        uint64_t tick = 0;
+        PrefixCheckpoint ckpt;
+    };
+
+    explicit PrefixLruPool(size_t capacity = 4) : cap_(std::max<size_t>(1, capacity)) {}
+
+    size_t size() const { return slots_.size(); }
+    size_t capacity() const { return cap_; }
+    void clear() { slots_.clear(); }
+
+    void invalidate_after(int write_pos) {
+        slots_.erase(
+            std::remove_if(slots_.begin(), slots_.end(),
+                           [write_pos](const Entry& e) { return e.ckpt.pos > write_pos; }),
+            slots_.end());
+    }
+
+    const PrefixCheckpoint* find_best(const std::vector<int>& prompt,
+                                      int max_written_pos,
+                                      bool dspark_active,
+                                      const std::string& session_id,
+                                      int* out_match = nullptr,
+                                      int min_match = 16) {
+        int best_idx = -1;
+        int best_m = 0;
+        bool best_sess = false;
+        uint64_t best_tick = 0;
+        for (size_t i = 0; i < slots_.size(); ++i) {
+            const auto& e = slots_[i];
+            if (e.ckpt.empty() || e.ckpt.pos != (int) e.ckpt.tokens.size()) continue;
+            if (e.ckpt.dspark_synced != dspark_active) continue;
+            if (e.ckpt.pos <= 0 || e.ckpt.pos > max_written_pos) continue;
+            if (max_written_pos > SWA_WINDOW && (max_written_pos - e.ckpt.pos) >= INK_MAXT) continue;
+            if (prompt.size() <= e.ckpt.tokens.size()) continue;
+            bool eq = true;
+            for (size_t k = 0; k < e.ckpt.tokens.size(); ++k) {
+                if (prompt[k] != e.ckpt.tokens[k]) { eq = false; break; }
+            }
+            if (!eq) continue;
+            const int m = e.ckpt.pos;
+            if (m < min_match) continue;
+            const bool sess_match = !session_id.empty() && e.session_id == session_id;
+            if (m > best_m ||
+                (m == best_m && sess_match && !best_sess) ||
+                (m == best_m && sess_match == best_sess && e.tick > best_tick)) {
+                best_idx = (int) i;
+                best_m = m;
+                best_sess = sess_match;
+                best_tick = e.tick;
+            }
+        }
+        if (out_match) *out_match = best_m;
+        if (best_idx < 0) return nullptr;
+        slots_[(size_t) best_idx].tick = ++clock_;
+        return &slots_[(size_t) best_idx].ckpt;
+    }
+
+    void put(const std::string& session_id, PrefixCheckpoint ckpt) {
+        if (ckpt.empty()) return;
+        for (auto& e : slots_) {
+            if (e.ckpt.pos == ckpt.pos && e.ckpt.dspark_synced == ckpt.dspark_synced &&
+                e.ckpt.tokens == ckpt.tokens) {
+                e.session_id = session_id;
+                e.tick = ++clock_;
+                e.ckpt = std::move(ckpt);
+                return;
+            }
+        }
+        if (slots_.size() >= cap_) {
+            size_t victim = 0;
+            for (size_t i = 1; i < slots_.size(); ++i) {
+                if (slots_[i].tick < slots_[victim].tick) victim = i;
+            }
+            slots_.erase(slots_.begin() + (ptrdiff_t) victim);
+        }
+        slots_.push_back(Entry{session_id, ++clock_, std::move(ckpt)});
+    }
+
+private:
+    size_t cap_ = 4;
+    uint64_t clock_ = 0;
+    std::vector<Entry> slots_;
+};
+
 class InklingEngine {
 public:
     InklingEngine(InklingModel& model, const EngineOpts& opts = EngineOpts{});
